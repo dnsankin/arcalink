@@ -1,3 +1,4 @@
+import {plannerResult} from './companion-action-planner.mjs';
 import {canonicalOwnership} from './companion-ownership-model.mjs';
 
 export const ACTION_CHUNK_BYTES = 256 * 1024;
@@ -32,6 +33,17 @@ function path(value) {
   return value;
 }
 export function validateActionIntent(value) {
+  // The payload proves the proposed task edit against the original UTF-8 note. The codec compares baseHash with
+  // the current revision before preparing the write. Existing action formats stay exact.
+  if (value?.kind === 'planner-note') {
+    path(value.path);
+    if (!/\.md$/i.test(value.path) || value.path.split('/').some(part => part.startsWith('.')) ||
+        !/^[a-f0-9]{64}$/.test(value.baseHash) || !Number.isSafeInteger(value.createdAt) || value.createdAt < 0 ||
+        Object.keys(value).some(key => !['kind','path','createdAt','baseHash','predecessor','change'].includes(key)) ||
+        !['add','complete','schedule','summary','archive-copy','archive-remove'].includes(value.change) ||
+        ('predecessor' in value && !/^[a-zA-Z0-9_-]{8,128}$/.test(value.predecessor))) throw fail('action-intent-invalid');
+    return value;
+  }
   if (!value || !['create', 'set-checkbox'].includes(value.kind) || !Number.isSafeInteger(value.createdAt) || value.createdAt < 0) throw fail('action-intent-invalid');
   path(value.path);
   if (Object.keys(value).some(key => !['kind', 'path', 'createdAt', 'predecessor', 'baseHash', 'task', 'taskLine', 'checked'].includes(key))) throw fail('action-intent-invalid');
@@ -78,9 +90,10 @@ async function receiptNames(store){
  * writeNew must refuse an existing name; native adapters additionally read back each
  * durable write. A partial manifest is never a ready operation. No success before readback.
  */
-export async function publishAction(store, identity, intent, payload, secret) {
+export async function publishAction(store, identity, intent, payload, secret, onNew) {
   identity = binding(identity); validateActionIntent(intent);
   if (!(payload instanceof Uint8Array) || payload.length > ACTION_MAX_BYTES) throw fail('action-size-invalid');
+  if (intent.kind === 'planner-note') await plannerResult(intent, payload, actionHash);
   const key = await keys(secret), size = payload.length, payloadHash = await actionHash(payload);
   const intentDigest = await actionHash(canonicalOwnership({identity, intent, size, payloadHash}));
   const result = identity.schema === 2 ? await actionResult(payload, intent) : null;
@@ -108,6 +121,9 @@ export async function publishAction(store, identity, intent, payload, secret) {
       return {operationId: identity.operationId, intentDigest};
     }
   }
+  // The private sender may use these exact bytes while we durably publish them.
+  // Existing or partially repaired manifests always take the recovery path.
+  if(existingManifest===null)onNew?.({identity,intent,payload,intentDigest});
   const chunks = [];
   for (let offset = 0, index = 0; offset < size; offset += ACTION_CHUNK_BYTES, index++) {
     const name = `chunk-${index}.json`;
@@ -122,19 +138,21 @@ export async function publishAction(store, identity, intent, payload, secret) {
       }
       if (text !== null && await actionHash(recovered) !== await actionHash(plain)) throw fail('action-id-reused');
     }
+    let verified = false;
     if (text === null) {
       text = await encrypt(key.cipher, identity, index, 'chunk', plain);
-      await store.writeNew(name, text);
+      const written = await store.writeNew(name, text);
+      verified = written?.verified === true;
     }
-    if (await store.read(name) !== text) throw fail('action-write-unverified');
+    if (!verified && await store.read(name) !== text) throw fail('action-write-unverified');
     chunks.push({index, hash: await actionHash(text), bytes: bytes(text).length});
   }
   const description = await encrypt(key.cipher, identity, -1, 'intent', bytes(canonicalOwnership(result ? {schema:2,intent,...result} : intent)));
   const unsigned = {...identity, size, payloadHash, description, chunks};
   const signature = hex(await crypto.subtle.sign('HMAC', key.signature, bytes(canonicalOwnership(unsigned))));
   const manifest = canonicalOwnership({...unsigned, signature});
-  await store.writeNew('manifest.json', manifest);
-  if (await store.read('manifest.json') !== manifest) throw fail('action-write-unverified');
+  const written = await store.writeNew('manifest.json', manifest);
+  if (written?.verified !== true && await store.read('manifest.json') !== manifest) throw fail('action-write-unverified');
   return {operationId: identity.operationId, intentDigest};
 }
 
@@ -184,6 +202,7 @@ export async function readAction(store, expected, secret) {
     payload.set(plain, index * ACTION_CHUNK_BYTES);
   }
   if (await actionHash(payload) !== value.payloadHash) throw fail('action-payload-invalid');
+  if (intent.kind === 'planner-note') await plannerResult(intent, payload, actionHash);
   if(result && canonicalOwnership(await actionResult(payload,intent))!==canonicalOwnership(result))throw fail('action-payload-invalid');
   return {identity,intent,payload,intentDigest};
 }
@@ -217,8 +236,10 @@ export async function applyCheckboxIntent(before, intent) {
   return lines.join('\n');
 }
 
+export {plannerResult};
+
 async function actionResult(payload,intent){
-  let output=payload;
+  let output=intent.kind==='planner-note'?await plannerResult(intent,payload,actionHash):payload;
   if(intent.kind==='set-checkbox'){
     let before;try{before=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(payload);}catch{throw fail('action-payload-invalid');}
     output=bytes(await applyCheckboxIntent(before,intent));

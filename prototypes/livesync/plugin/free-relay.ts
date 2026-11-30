@@ -2,7 +2,7 @@ import {withConnectionTimeout} from './recovery.mjs';
 import {pluginEnvironment} from './environment.mjs';
 import {Notice,requestUrl,Setting,Platform} from 'obsidian';
 import {accountClientVersion} from './client-version.mjs';
-import {createNewVaultSettings} from '@vrtmrz/livesync-commonlib/settings';
+import {createNewVaultSettings} from './personal-file-limit.mjs';
 import {upsertRemoteConfigurationInPlace} from '@vrtmrz/livesync-commonlib/remote-configurations';
 import {FREE_RELAY_BASE,FREE_SIGNAL_URL,isFreeRelayConnection as isFreeRelay,runtimeRelaySettings,freeRelayDiscoveryRecoveryDue} from './free-relay-settings.mjs';
 

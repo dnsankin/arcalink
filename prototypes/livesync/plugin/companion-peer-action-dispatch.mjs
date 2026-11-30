@@ -1,4 +1,4 @@
-import {readAction,readActionDescriptor,applyCheckboxIntent,actionHash} from './companion-action-outbox.mjs';
+import {readAction,readActionDescriptor,plannerResult,applyCheckboxIntent,actionHash} from './companion-action-outbox.mjs';
 import {createPeerActionCodec} from './companion-peer-action-codec.mjs';
 import {createPeerActionReceiver} from './companion-peer-action-receiver.mjs';
 const fail=code=>Object.assign(Error(code),{code});
@@ -13,6 +13,7 @@ export function createPeerActionDispatch({plugin,host,registry,journalDb,store,a
   const grant=await registry.get(grantId),identity={schema:2,mode:'p2p',accountId:grant.account,workspaceId:grant.workspace,vaultId:grant.sourceVaultId,receiverId:grant.receiverId,ledgerEpoch:grant.ledgerEpoch,operationId};
   if(await verifyStaged(identity,key)!==true)throw fail('action-staging-invalid');
   const header=await readActionDescriptor(store(identity),identity,key),intent=header.intent;
+  if(intent.kind==='planner-note'&&grant.plannerNotes!==true)throw fail('action-grant-not-admitted');
   if(await verifyStaged(identity,key)!==true)throw fail('action-staging-invalid');
   return plugin.core.services.replicator.runWithActiveReplicatorContext(async context=>{
    if(context?.replicator?.rawHost!==host)throw fail('action-binding-changed');
@@ -28,7 +29,7 @@ export function createPeerActionDispatch({plugin,host,registry,journalDb,store,a
    const configured=Number(settings.syncMaxSizeInMB),maxBytes=Math.min(256*1024*1024,configured>0?configured*1024*1024:256*1024*1024);
    if(header.size>maxBytes)throw fail('action-size-limit');
    await receiver.assertTarget({operationId,intent:header.intentDigest,target:{path:intent.path,resultHash:header.payloadHash,size:header.size}});
-   const action=await readAction(store(identity),identity,key);let payload=action.payload;
+   const action=await readAction(store(identity),identity,key);let payload=intent.kind==='planner-note'?await plannerResult(intent,action.payload,actionHash):action.payload;
    if(action.intentDigest!==header.intentDigest||await verifyStaged(identity,key)!==true)throw fail('action-staging-invalid');
    if(intent.kind==='set-checkbox'){
     let before;try{before=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(payload);}catch{throw fail('action-checkbox-encoding');}

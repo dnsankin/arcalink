@@ -11,10 +11,10 @@ export async function initializeActionGrantRegistry({db,account,workspace,receiv
  try{await db.put({_id:await registryId(identity),schema:1,...identity,entries:{}});}catch(e){if(e.status===409)throw fail('action-grant-already-exists');throw e;}
 }
 function checked(value,identity){
- if(!value||Object.keys(value).sort().join(',')!==[...grantFields].sort().join(',')||!grantFields.slice(0,7).every(key=>token(value[key]))||!hex(value.secret)||!hex(value.formatProof)||typeof value.sourcePeerName!=='string'||!value.sourcePeerName||value.sourcePeerName.length>256||/[\x00-\x1f\x7f]/.test(value.sourcePeerName)||['account','workspace','receiverId','ledgerEpoch'].some(key=>value[key]!==identity[key]))throw fail('action-grant-invalid');
+ if(!value||Object.keys(value).sort().join(',')!==[...grantFields,...(value.plannerNotes === true ? ['plannerNotes'] : [])].sort().join(',')||!grantFields.slice(0,7).every(key=>token(value[key]))||!hex(value.secret)||!hex(value.formatProof)||typeof value.sourcePeerName!=='string'||!value.sourcePeerName||value.sourcePeerName.length>256||/[\x00-\x1f\x7f]/.test(value.sourcePeerName)||['account','workspace','receiverId','ledgerEpoch'].some(key=>value[key]!==identity[key]))throw fail('action-grant-invalid');
  return Object.freeze(structuredClone(value));
 }
-/** A grant delegates create/set-checkbox only; authorize must check current account,
+/** Legacy grants delegate create/set-checkbox only; authorize must check current account,
  * workspace, source's durable approval and the local lifecycle on every use. */
 export function createActionGrantRegistry({db,account,workspace,receiverId,ledgerEpoch,authorize}){
  const identity={account,workspace,receiverId,ledgerEpoch};

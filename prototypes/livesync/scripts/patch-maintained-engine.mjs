@@ -94,7 +94,22 @@ const fileHandlerPath=path.join(source,'node_modules/@vrtmrz/livesync-commonlib/
 const actionRevisionHelper=path.relative(path.dirname(fileHandlerPath),path.join(source,'src/companion-action-revision.mjs')).split(path.sep).join('/');
 const fileHandlerSource=await readFile(fileHandlerPath,'utf8');
 await writeFile(fileHandlerPath+'.upstream',fileHandlerSource);
-await writeFile(fileHandlerPath,patchPeerFilePolicy(fileHandlerSource,actionRevisionHelper,path.relative(path.dirname(fileHandlerPath),path.join(source,'src/companion-action-integrity.mjs')).split(path.sep).join('/')));
+// Check newly admitted large personal files before reading or creating chunks.
+const chunkEntry = '    if (onlyChunks) {';
+const storeStart = fileHandlerSource.indexOf('  async storeFileToDBFromRevision(');
+const chunkStart = fileHandlerSource.indexOf(chunkEntry,storeStart);
+if(storeStart<0 || chunkStart<0)throw Error('Unexpected personal upload boundary');
+const quotaAwareSource = fileHandlerSource.slice(0,chunkStart)
+  + '    if (file.stat.size > 300 * 1024 * 1024 && this.vault.allowLargePersonalUpload && !await this.vault.allowLargePersonalUpload(file.path, file.stat.size)) return false;\n'
+  + fileHandlerSource.slice(chunkStart);
+await writeFile(fileHandlerPath,patchPeerFilePolicy(quotaAwareSource,actionRevisionHelper,path.relative(path.dirname(fileHandlerPath),path.join(source,'src/companion-action-integrity.mjs')).split(path.sep).join('/')));
+// An unchanged mtime must not mark a quota-deferred upload as complete.
+const scannerPath=path.join(source,'node_modules/@vrtmrz/livesync-commonlib/dist/serviceFeatures/offlineScanner.js');
+const scanner=await readFile(scannerPath,'utf8');
+const storeFile='await host.serviceModules.fileHandler.storeFileToDB(file);';
+if(scanner.split(storeFile).length!==3)throw Error('Unexpected offline upload boundaries');
+await writeFile(scannerPath,scanner.replaceAll(storeFile,
+  'const stored = await host.serviceModules.fileHandler.storeFileToDB(file); if (stored === false && file.stat.size > 300 * 1024 * 1024 && host.services.vault.allowLargePersonalUpload) return FilePairProcessResults.SKIPPED;'));
 const contentPath=path.join(source,'node_modules/@vrtmrz/livesync-commonlib/dist/common/utils.js');
 const contentSource=await readFile(contentPath,'utf8'),contentMarker='function isTextDocument(doc) {';
 if(contentSource.split(contentMarker).length!==2)throw Error('Unexpected upstream content decoding boundary');

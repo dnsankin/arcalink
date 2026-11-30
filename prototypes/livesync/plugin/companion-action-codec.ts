@@ -86,30 +86,39 @@ export class CompanionActionCodec {
  }
  /** Read-only, finite changes page for a private Exchange presentation cache.
   * The caller persists the page before advancing its opaque Couch cursor. */
- async exchangeChanges(since:string|number,folder:string){
+ async exchangeChanges(since:string|number,folder:string,options:{limit?:number;check?:()=>void;projectOnly?:boolean}={}){
   if(typeof folder!=='string'||!folder||folder.length>4096||/[\\:\x00-\x1f\x7f]/.test(folder)||folder.split('/').some(part=>!part||part==='.'||part==='..'))throw fail('action-exchange-folder-invalid');
   if(!(Number.isSafeInteger(since)&&Number(since)>=0||typeof since==='string'&&since.length<=512&&/^[\x21-\x7e]+$/.test(since)))throw fail('action-exchange-cursor-invalid');
-  const page:any=await this.raw.changes({since,include_docs:true,conflicts:true,style:'all_docs',limit:32,return_docs:true});
-  if(!Array.isArray(page.results)||page.results.length>32||typeof page.last_seq!=='string'&&typeof page.last_seq!=='number')throw fail('action-exchange-page-invalid');
+  const limit=options.limit??32,check=options.check??(()=>{});
+  if(!Number.isInteger(limit)||limit<1||limit>32||typeof check!=='function')throw fail('action-exchange-page-invalid');
+  check();const page:any=await this.raw.changes({since,include_docs:true,conflicts:true,style:'all_docs',limit,return_docs:true});check();
+  if(!Array.isArray(page.results)||page.results.length>limit||typeof page.last_seq!=='string'&&typeof page.last_seq!=='number')throw fail('action-exchange-page-invalid');
   const entries:any[]=[];
   for(const row of page.results){
+   check();
    if(typeof row.id!=='string'||row.id.length>4096)throw fail('action-exchange-page-invalid');
+   // Explicit presentation only: h: is the maintained chunk namespace (file
+   // metadata IDs are canonical paths or f: obfuscated IDs). A leaf can never
+   // be an Exchange entry, so its content/revision need not be fetched here.
+   // Tombstones without a leaf type and every metadata row retain fresh GETs.
+   if(options.projectOnly===true&&row.id.startsWith('h:')&&row.doc?.type==='leaf')continue;
    let meta:any=row.doc;
    if(meta?._deleted){
     try{meta=await this.raw.get(row.id,{rev:meta._rev,revs:true,deleted_conflicts:true} as any);}catch(error:any){if(error.status!==404)throw error;}
    }else try{meta=await this.raw.get(row.id,{conflicts:true,deleted_conflicts:true} as any);}catch(error:any){if(error.status!==404)throw error;}
-   const path=meta?.path;
+   check();const path=meta?.path;
    if(typeof path!=='string'||!path.startsWith(folder+'/')){
     if(meta?._deleted||row.deleted)entries.push({id:row.id,deleted:true});
     continue;
    }
    if(await this.file.path2id(path as any)!==row.id)throw fail('action-exchange-id-mismatch');
    try{await this.admit(path);}catch(error:any){if(error?.code!=='action-outside-scope'&&error?.message!=='scope')throw error;entries.push({id:row.id,excluded:true});continue;}
+   check();
    if(meta.deleted||meta._deleted){entries.push({id:row.id,deleted:true});continue;}
    if(!['plain','newnote'].includes(meta.type)||!Number.isSafeInteger(meta.mtime)||meta.mtime<0||!Number.isSafeInteger(meta.size)||meta.size<0)throw fail('action-exchange-metadata-invalid');
    entries.push({id:row.id,path,revision:meta._rev,mtime:meta.mtime,size:meta.size,conflict:!!meta._conflicts?.length});
   }
-  return {cursor:page.last_seq,entries,complete:page.results.length<32};
+  check();return {cursor:page.last_seq,entries,complete:page.results.length<limit};
  }
  private async bytes(meta:any,limit=this.maxBytes){
   if(!Number.isSafeInteger(meta.size)||meta.size<0||meta.size>limit)throw fail('action-size-limit');

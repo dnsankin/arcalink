@@ -1,4 +1,4 @@
-import {actionHash,applyCheckboxIntent,validateActionIntent,ACTION_MAX_BYTES} from './companion-action-outbox.mjs';
+import {actionHash,applyCheckboxIntent,validateActionIntent,plannerResult,ACTION_MAX_BYTES} from './companion-action-outbox.mjs';
 
 const fail=code=>Object.assign(Error(code),{code});
 const token=value=>typeof value==='string'&&/^[a-zA-Z0-9_-]{8,128}$/.test(value);
@@ -8,11 +8,11 @@ const digest=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
  * creates a fresh maintained codec per call, never a vault database or scanner.
  * An operation is always recovered before testing today's file base.
  */
-export async function executeCompanionAction(action,{api,codec,admit,predecessor}){
+export async function executeCompanionAction(action,{api,codec,admit,predecessor,preparedCreate}){
  const {identity,intent,intentDigest}=action;
  validateActionIntent(intent);
  if(!identity||!['accountId','workspaceId','vaultId','operationId'].every(key=>token(identity[key]))||!digest(intentDigest)||!(action.payload instanceof Uint8Array)||action.payload.length>ACTION_MAX_BYTES)throw fail('action-invalid');
- let payload=action.payload.slice();
+ let payload=intent.kind==='planner-note'?await plannerResult(intent,action.payload,actionHash):action.payload.slice();
  if(intent.kind==='set-checkbox'){
   let source;try{source=new TextDecoder('utf-8',{fatal:true}).decode(payload);}catch{throw fail('action-checkbox-encoding');}
   payload=new TextEncoder().encode(await applyCheckboxIntent(source,intent));
@@ -29,8 +29,7 @@ export async function executeCompanionAction(action,{api,codec,admit,predecessor
   return value;
  };
  const using=async(work)=>{const instance=await codec();try{await instance.open();return await work(instance);}finally{await instance.close();}};
- await check();
- let current=await call('status');
+ let current=preparedCreate && intent.kind==='create' && !intent.predecessor ? preparedCreate : await call('status');
  if(current)inspect(current);
  if(current?.phase==='conflict')return {state:'conflict',code:'action-remote-conflict',receipt:current.receipt};
  if(current?.phase!=='confirmed'&&intent.predecessor){
