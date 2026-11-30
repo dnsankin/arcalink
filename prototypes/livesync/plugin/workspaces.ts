@@ -8,7 +8,7 @@ import { checkRemoteVersion, checkSyncInfo } from '@vrtmrz/livesync-commonlib/co
 import { REMOTE_RESOURCE_KINDS } from '@vrtmrz/livesync-commonlib/replication';
 import { decrypt as decryptHKDF } from 'octagonal-wheels/encryption/hkdf';
 import { decrypt as decryptLegacy } from 'octagonal-wheels/encryption/encryption';
-import { createNewVaultSettings } from '@vrtmrz/livesync-commonlib/settings';
+import { createNewVaultSettings } from './personal-file-limit.mjs';
 import { waitForReplicationDrain } from './replication-drain.mjs';
 import { pluginSyncSettings } from './plugin-sync.mjs';
 import { upsertRemoteConfigurationInPlace } from '@vrtmrz/livesync-commonlib/remote-configurations';

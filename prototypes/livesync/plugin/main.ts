@@ -26,7 +26,7 @@ import {requestPilot,responseData,responseError,connectionFailure} from './pilot
 import {Logger,LOG_LEVEL_INFO} from 'octagonal-wheels/common/logger';
 import { createRecoveryLoop,nativeConnectionReachable,desktopNetworkSignature,withConnectionTimeout } from './recovery.mjs';
 import { createStorageWarning } from './storage-warning.mjs';
-import { createNewVaultSettings } from '@vrtmrz/livesync-commonlib/settings';
+import {migratePersonalFileLimit,personalUploadWarning} from './personal-file-limit.mjs';
 import { upsertRemoteConfigurationInPlace } from '@vrtmrz/livesync-commonlib/remote-configurations';
 import {CollaborativeNotes,reserved} from './collaboration';
 import {TelegramInbox} from './telegram';
@@ -154,7 +154,21 @@ export default class ArcaLinkPilot extends LiveSync {
     // Preparation succeeded. Clear only our previous diagnostic, never other
     // modules' unresolved errors, and hide its still-visible notification.
     services.replication.onBeforeReplicate.addHandler(async()=>{this.pilotSyncFeedback.clear();return true;},-10);
+    (services.vault as any).allowLargePersonalUpload=async(path:string,size:number)=>{
+      const settings=services.setting.currentSettings();
+      const endpoint=this.unifiedVault.base.replace(/\/api$/, '/couchdb');
+      if(isFreeRelay(settings)||settings.couchDB_URI?.replace(/\/$/,'')!==endpoint)return true;
+      let quota;
+      try{quota=await withConnectionTimeout(()=>this.loadPilotStorageStatus());}catch{/* Retry at the next file event or scan. */}
+      const current=services.setting.currentSettings();
+      if(current.couchDB_USER!==settings.couchDB_USER || current.couchDB_DBNAME!==settings.couchDB_DBNAME || current.couchDB_URI!==settings.couchDB_URI)return false;
+      const warning=personalUploadWarning(path,size,quota,settings.couchDB_USER+':'+settings.couchDB_DBNAME);
+      if(!warning)return true;
+      this.pilotSyncFeedback.report(warning,true);
+      return false;
+    };
     services.appLifecycle.onSettingLoaded.addHandler(async()=>{
+      await migratePersonalFileLimit(services.setting);
       if(pluginEnvironment(this.manifest).lab){try{await this.folderPolicies.assertLabVault();}catch{return false;}if(!services.setting.currentSettings().additionalSuffixOfDatabaseName)await services.setting.applyPartial({additionalSuffixOfDatabaseName:'arcalink-folders-lab'},true);}
       await services.setting.applyPartial(pluginSyncSettings(services.setting.currentSettings().syncInternalFiles,this.app.vault.configDir,this.manifest.id));
       return true;
