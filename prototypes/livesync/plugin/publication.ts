@@ -1,4 +1,4 @@
-import {hashShared2Stream} from './shared2-stream-hash.mjs';
+import {hashPublicationStream} from './publication-stream-hash.mjs';
 import {Component,MarkdownRenderer,Modal,Notice,Setting,TFile,getLinkpath,requestUrl} from 'obsidian';
 import {publicationHash,publicationEmbed,publicationTypes,replacePublicationLinks,MAX_PUBLICATION_BYTES,publicationAttribute} from './publication-model.mjs';
 import {bytesToBase64} from './folder-model.mjs';
@@ -83,7 +83,7 @@ export class NotePublications {
    }
    let asset=byPath.get(target.path);
    if(!asset){
-    const proof=await hashShared2Stream(await this.assetStream(target.path));
+    const proof=await hashPublicationStream(await this.assetStream(target.path));
     const bytes=proof.size<=2*1024*1024?new Uint8Array(await app.vault.readBinary(target)):undefined;
     asset={key:await publicationHash(new TextEncoder().encode(target.path)),hash:proof.sha256,filename:target.name,size:proof.size,source:await this.plugin.core.services.path.path2id(target.path),localPath:target.path,bytes};
     assets.push(asset);byPath.set(target.path,asset);

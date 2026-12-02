@@ -12,6 +12,8 @@ ArcaLink Sync синхронизирует заметки Obsidian между у
 
 ### История версий
 
+**1.0.56** от 02.12.2026 — Исправлена проверка вложений от 512 МиБ при публикации заметки. Предпросмотр теперь принимает ссылку на синхронизированную модель SKP такого размера.
+
 **1.0.55** от 30.11.2026 — Лимит личной синхронизации по умолчанию увеличен до 2 ГиБ на файл. При обновлении прежние значения 50 и 300 МиБ заменяются на 2 048 МиБ. Для облака ArcaLink перед обработкой файла больше 300 МиБ плагин проверяет свободное место. При нехватке места или недоступности проверки файл остаётся на устройстве.
 
 **1.0.54** от 26.11.2026 — опубликовано восстановление первоначальной синхронизации общих папок. Можно сохранить копии конфликтующих версий и выбрать нужную в карточке папки. Подтверждённые изменения переживают перезапуск. Сборка для каталога воспроизводится из публичных исходников.
@@ -196,6 +198,8 @@ ArcaLink Sync synchronizes Obsidian notes between devices through the ArcaLink s
 The [Android companion](https://arcalink.ru/android) provides note and task-list widgets, quick entries, photos and voice. Mobile assistant settings can add its APK from any device to the shared exchange folder; devices syncing that folder receive the file. Android installation remains manual. In version 1.0.30, a compatible companion can transfer ordinary files itself after connection approval in both apps. The plugin continues to handle shared folders and collaborative notes; Free requires an available second device.
 
 ## Version history
+
+**1.0.56**, 2026-12-02 — Fixed attachment verification when publishing notes with files of 512 MiB or larger. Preview now accepts links to synced SKP models of this size.
 
 **1.0.55**, 2026-11-30 — Personal sync now defaults to 2 GiB per file. The update migrates previous limits of 50 and 300 MiB to 2,048 MiB. For files larger than 300 MiB, the plugin checks available ArcaLink cloud storage before processing the upload. When space is insufficient or the check is unavailable, the file stays on the device.
 
