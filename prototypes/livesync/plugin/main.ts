@@ -139,7 +139,7 @@ export default class ArcaLinkPilot extends LiveSync {
     this.register(()=>setMessageLanguageSource());
     try{this.folders.records=JSON.parse(await this.app.vault.adapter.read(this.folders.registry));}catch{/* No registry exists on a fresh install. */}
     super.onload();
-    this.publications.init();
+    this.publications.init(localizeMessage);
     void this.mobileAssistant.init();
     this.register(()=>this.mobileAssistant.dispose());
 

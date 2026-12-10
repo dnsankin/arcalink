@@ -1,5 +1,6 @@
 import {actionHash} from './companion-action-outbox.mjs';
 import {canonicalOwnership} from './companion-ownership-model.mjs';
+import {safeCompanionPath} from './companion-proof.mjs';
 const fail=code=>Object.assign(Error(code),{code});
 const token=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{8,128}$/.test(value);
 const hex=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
@@ -11,7 +12,12 @@ export async function initializeActionGrantRegistry({db,account,workspace,receiv
  try{await db.put({_id:await registryId(identity),schema:1,...identity,entries:{}});}catch(e){if(e.status===409)throw fail('action-grant-already-exists');throw e;}
 }
 function checked(value,identity){
- if(!value||Object.keys(value).sort().join(',')!==[...grantFields,...(value.plannerNotes === true ? ['plannerNotes'] : [])].sort().join(',')||!grantFields.slice(0,7).every(key=>token(value[key]))||!hex(value.secret)||!hex(value.formatProof)||typeof value.sourcePeerName!=='string'||!value.sourcePeerName||value.sourcePeerName.length>256||/[\x00-\x1f\x7f]/.test(value.sourcePeerName)||['account','workspace','receiverId','ledgerEpoch'].some(key=>value[key]!==identity[key]))throw fail('action-grant-invalid');
+ const features=['plannerNotes','noteText'].filter(key=>value?.[key]===true);
+ if(value?.presentation===1&&safeCompanionPath(value.exchangeFolder)){
+  features.push('presentation','exchangeFolder');
+  for(const key of ['favoritesFolder','attachmentsFolder'])if(safeCompanionPath(value[key]))features.push(key);
+ }
+ if(!value||Object.keys(value).sort().join(',')!==[...grantFields,...features].sort().join(',')||!grantFields.slice(0,7).every(key=>token(value[key]))||!hex(value.secret)||!hex(value.formatProof)||typeof value.sourcePeerName!=='string'||!value.sourcePeerName||value.sourcePeerName.length>256||/[\x00-\x1f\x7f]/.test(value.sourcePeerName)||['account','workspace','receiverId','ledgerEpoch'].some(key=>value[key]!==identity[key]))throw fail('action-grant-invalid');
  return Object.freeze(structuredClone(value));
 }
 /** Legacy grants delegate create/set-checkbox only; authorize must check current account,
@@ -34,7 +40,33 @@ export function createActionGrantRegistry({db,account,workspace,receiverId,ledge
   if(await authorize(grant,'enroll')!==true)throw fail('action-grant-not-admitted');
   await update(async journal=>{await guard();const entry=journal.entries[key];if(!entry||canonicalOwnership(entry.grant)!==canonicalOwnership(grant)||entry.state==='revoked')throw fail('action-grant-reused');if(entry.state==='active')return {write:false};entry.state='active';return {write:true};},guard);
  }
+ async function enableNoteText(input,requestCurrent=async()=>false){
+  const grant=checked(input,identity);
+  if(grant.noteText!==true)throw fail('action-grant-invalid');
+  const key=await actionHash(grant.grantId),withoutNoteText=({noteText,...rest})=>rest;
+  const guard=async()=>{if(await requestCurrent()!==true||await authorize(grant,'use')!==true||await requestCurrent()!==true)throw fail('action-grant-not-admitted');};
+  await update(async journal=>{
+   await guard();
+   const entry=journal.entries[key];
+   if(entry?.state!=='active'||canonicalOwnership(withoutNoteText(entry.grant))!==canonicalOwnership(withoutNoteText(grant)))
+    throw fail('action-grant-not-admitted');
+   if(entry.grant.noteText===true)return {write:false};
+   entry.grant=grant;return {write:true};
+  },guard);
+ }
  async function get(grantId){if(!token(grantId))throw fail('action-grant-invalid');const key=await actionHash(grantId),entry=(await load()).entries[key];if(!entry||entry.state!=='active'||await authorize(entry.grant,'use')!==true)throw fail('action-grant-not-admitted');const current=(await load()).entries[key];if(!current||current.state!=='active'||canonicalOwnership(current.grant)!==canonicalOwnership(entry.grant)||await authorize(current.grant,'use')!==true)throw fail('action-grant-not-admitted');return structuredClone(entry.grant);}
  async function revoke(grantId){if(!token(grantId))throw fail('action-grant-invalid');const key=await actionHash(grantId);await update(async journal=>{const entry=journal.entries[key];if(!entry||entry.state==='revoked')return {write:false};entry.state='revoked';return {write:true};});}
- return {enroll,get,revoke};
+ async function enablePresentation(input,requestCurrent){
+  const grant=checked(input,identity),key=await actionHash(grant.grantId);
+  if(grant.presentation!==1||typeof requestCurrent!=='function')throw fail('action-grant-not-admitted');
+  const binding=({presentation,exchangeFolder,favoritesFolder,attachmentsFolder,...rest})=>canonicalOwnership(rest);
+  const guard=async()=>{if(!await requestCurrent()||!await authorize(grant,'use')||!await requestCurrent())throw fail('action-grant-not-admitted');};
+  await update(async journal=>{
+   await guard();const entry=journal.entries[key];
+   if(entry?.state!=='active'||binding(entry.grant)!==binding(grant))throw fail('action-grant-not-admitted');
+   if(canonicalOwnership(entry.grant)===canonicalOwnership(grant))return {write:false};
+   entry.grant=grant;return {write:true};
+  },guard);
+ }
+ return {enroll,enableNoteText,enablePresentation,get,revoke};
 }

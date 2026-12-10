@@ -5,12 +5,16 @@ import {sha256} from '@noble/hashes/sha256';
 import {configuredIdKey} from '@vrtmrz/livesync-commonlib/settings';
 import {DEFAULT_SETTINGS, type DocumentID} from '@vrtmrz/livesync-commonlib/compat/common/types';
 import {actionHash} from './companion-action-outbox.mjs';
+import {validateWidgetScopes,widgetScopeMatches,widgetCandidateId} from './companion-widget-scopes.mjs';
 
 const fail=(code:string)=>Object.assign(Error(code),{code});
 const copy=<T>(value:T):T=>JSON.parse(JSON.stringify(value));
 const response=(value:any,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}});
 // Metadata comes from JSON over Pouch HTTP; preserve finite numbers and ignore object key order.
 const metadataSnapshot=(value:any)=>JSON.stringify(value,(_key,item)=>{if(!item||typeof item!=='object'||Array.isArray(item))return item;const sorted:Record<string,any>=Object.create(null);for(const key of Object.keys(item).sort())sorted[key]=item[key];return sorted;});
+const widgetFields=['_id','_rev','_conflicts','type','path','mtime','size','deleted'];
+const validCursor=(value:unknown)=>typeof value==='number'?Number.isSafeInteger(value)&&value>=0:
+ typeof value==='string'&&value.length<=512&&/^[\x21-\x7e]+$/.test(value);
 
 /** Maintained LiveSync codec with a bounded transport: chunks may be uploaded;
  * metadata can only be captured as a proposal. It has no vault or replication API.
@@ -21,7 +25,8 @@ export class CompanionActionCodec {
  private target='';private base:any=null;private candidate:any=null;private shadow:any=null;private writing=false;
  private origin:string;private prefix:string;private transportFailure:any=null;
  private maxBytes:number;
- constructor(settings:any,private fetcher:typeof fetch,private admit:(path:string)=>Promise<void>){
+ private widgetProjectionId:string|null=null;
+ constructor(settings:any,private fetcher:typeof fetch,private admit:(path:string)=>Promise<void>,private finiteReads=false){
   settings={...DEFAULT_SETTINGS,...settings};
   this.maxBytes=Math.min(256*1024*1024,Number(settings.syncMaxSizeInMB)>0?Number(settings.syncMaxSizeInMB)*1024*1024:256*1024*1024);
   if(settings.encrypt&&!settings.passphrase)throw fail('action-encryption-key-required');
@@ -42,7 +47,27 @@ export class CompanionActionCodec {
   const request=new Request(input,options),url=new URL(request.url),method=request.method;
   if(url.origin!==this.origin||!(url.pathname===this.prefix.slice(0,-1)||url.pathname.startsWith(this.prefix)))throw fail('action-origin-denied');
   const name=decodeURIComponent(url.pathname.slice(this.prefix.length));
+  // DirectFileManipulator starts ChangeManager's live include_docs listener
+  // on open. The widget jobs use finite reads and cannot accept that feed.
+  if(this.finiteReads&&name==='_changes'&&(method!=='GET'||url.searchParams.has('feed')||
+     (url.searchParams.has('include_docs')&&url.searchParams.get('include_docs')!=='false')))return response({error:'forbidden',reason:'finite widget reads only'},403);
+  if(this.widgetProjectionId!==null&&name!==this.widgetProjectionId&&name!=='_local/obsidian_livesync_sync_parameters')
+   throw fail('action-widget-projection-invalid');
   if(method==='GET'||method==='HEAD'){
+   // Use the ordinary maintained outgoing decryption transform, but feed it
+   // only Mango-projected fields. In particular Eden can contain an entire
+   // note inside its metadata document, even when chunk GETs are disabled.
+   if(method==='GET'&&name===this.widgetProjectionId){
+    const headers=new Headers(request.headers);headers.set('Content-Type','application/json');
+    const result=await this.fetcher(new URL('_find',this.origin+this.prefix),{
+     method:'POST',headers,
+     signal:request.signal,body:JSON.stringify({selector:{_id:{$eq:name}},fields:widgetFields,limit:1,conflicts:true})});
+    if(!result.ok)return result;
+    const {docs}=await result.json();
+    if(!Array.isArray(docs)||docs.length!==1||docs[0]?._id!==name||
+       Object.keys(docs[0]).some(key=>!widgetFields.includes(key)))throw fail('action-widget-projection-invalid');
+    return response(docs[0]);
+   }
    if(method==='GET'&&this.shadow&&name===this.shadow._id&&url.searchParams.get('rev')===this.shadow._rev)return response(this.shadow);
    return this.fetcher(request);
   }
@@ -117,6 +142,48 @@ export class CompanionActionCodec {
    if(meta.deleted||meta._deleted){entries.push({id:row.id,deleted:true});continue;}
    if(!['plain','newnote'].includes(meta.type)||!Number.isSafeInteger(meta.mtime)||meta.mtime<0||!Number.isSafeInteger(meta.size)||meta.size<0)throw fail('action-exchange-metadata-invalid');
    entries.push({id:row.id,path,revision:meta._rev,mtime:meta.mtime,size:meta.size,conflict:!!meta._conflicts?.length});
+  }
+  check();return {cursor:page.last_seq,entries,complete:page.results.length<limit};
+ }
+ /** A finite ID/revision feed. Chunk and binary bodies are never requested;
+  * versioned encrypted paths are decoded through the same Pouch transforms
+  * as an explicit note read. The native cache removes tombstones by ID. */
+ async widgetChanges(since:string|number,scopes:any,{limit=32,check=()=>{}}={}){
+  validateWidgetScopes(scopes);
+  if(!this.finiteReads)throw fail('action-widget-projection-invalid');
+  if(!validCursor(since)||!Number.isInteger(limit)||limit<1||limit>32)throw fail('action-widget-page-invalid');
+  check();const page:any=await this.raw.changes({since,include_docs:false,style:'all_docs',limit,return_docs:true});
+  check();
+  if(!Array.isArray(page.results)||page.results.length>limit||!validCursor(page.last_seq)||
+     page.results.length&&page.last_seq===since)throw fail('action-widget-page-invalid');
+  const candidate=widgetCandidateId(scopes);
+  const entries:any[]=[];
+  for(const row of page.results){
+   check();const id=row?.id;
+   if(typeof id!=='string'||!id||id.length>4096||/[\x00-\x1f\x7f]/.test(id))throw fail('action-widget-page-invalid');
+   if(!candidate(id))continue;
+   if(!Array.isArray(row.changes)||!row.changes.length||row.changes.some((change:any)=>
+      typeof change?.rev!=='string'||change.rev.length>256||!/^[1-9][0-9]*-[A-Za-z0-9]+$/.test(change.rev)))throw fail('action-widget-page-invalid');
+   if(row.deleted===true){entries.push({id,deleted:true});continue;}
+   if(row.deleted!==undefined&&row.deleted!==false)throw fail('action-widget-page-invalid');
+   let meta:any;
+   this.widgetProjectionId=id;
+   try{meta=await this.raw.get(id,{conflicts:true} as any);}finally{this.widgetProjectionId=null;}
+   check();
+   if(meta?._id!==id||!row.changes.some((change:any)=>change.rev===meta._rev)||
+      !['plain','newnote'].includes(meta.type)||typeof meta.path!=='string'||
+      await this.file.path2id(meta.path as any)!==id)throw fail('action-widget-metadata-invalid');
+   if(!widgetScopeMatches(meta.path,scopes)){entries.push({id,excluded:true});continue;}
+   try{await this.admit(meta.path);}catch(error:any){
+    if(error?.code!=='action-outside-scope')throw error;
+    entries.push({id,excluded:true});continue;
+   }
+   check();
+   if(meta.deleted===true&&!meta._conflicts?.length){entries.push({id,deleted:true});continue;}
+   if(meta.deleted!=null&&typeof meta.deleted!=='boolean'||!Number.isSafeInteger(meta.mtime)||meta.mtime<0||
+      !Number.isSafeInteger(meta.size)||meta.size<0||meta._conflicts!==undefined&&!Array.isArray(meta._conflicts))
+    throw fail('action-widget-metadata-invalid');
+   entries.push({id,path:meta.path,revision:meta._rev,mtime:meta.mtime,size:meta.size,conflict:!!meta._conflicts?.length});
   }
   check();return {cursor:page.last_seq,entries,complete:page.results.length<limit};
  }

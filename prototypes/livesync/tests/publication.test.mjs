@@ -26,7 +26,7 @@ import {fileURLToPath} from 'node:url';
 import {webcrypto} from 'node:crypto';
 class Element {
  constructor(){this.children=[];this.style={};this.innerHTML='';}
- createEl(tag,options={}){const el=new Element();el.tag=tag;el.text=options.text||'';el.attrs=options.attr||{};this.children.push(el);return el;}
+ createEl(tag,options={}){const el=new Element();el.tag=tag;el.href=options.href;el.text=options.text||'';el.attrs=options.attr||{};this.children.push(el);return el;}
  setText(value){this.text=value;}
  empty(){this.children=[];}
  removeAttribute(key){delete this.attrs[key];}
@@ -53,7 +53,7 @@ async function componentFixture({encrypted=false}={}){
  class TFile {constructor(path){this.path=path;this.name=path.split('/').pop();this.extension=path.split('.').pop();this.basename=this.name.slice(0,-this.extension.length-1);this.stat={size:3};}}
  const note=new TFile('note.md'),photo=new TFile('photo.png');
  const markdown='![[photo.png]] ![[secret.md]]',events={},commands=[];
- const app={vault:{on:(event,fn)=>{events[event]=fn;},getAbstractFileByPath:path=>path===note.path?note:null,read:async()=>markdown,readBinary:async()=>new Uint8Array([1,2,3]).buffer,adapter:{exists:async path=>writes.has(path),read:async path=>{if(!writes.has(path))throw Error();return writes.get(path);},write:async(path,value)=>writes.set(path,value)}},workspace:{on:()=>{},getActiveFile:()=>note},metadataCache:{getFirstLinkpathDest:path=>path==='photo.png'?photo:new TFile('secret.md'),getFileCache:()=>({embeds:[{link:'photo.png',original:'![[photo.png]]',position:{start:{offset:0},end:{offset:14}}},{link:'secret.md',original:'![[secret.md]]',position:{start:{offset:15},end:{offset:29}}}]})}};
+ const app={vault:{on:(event,fn)=>{events[event]=fn;},getAbstractFileByPath:path=>path===note.path?note:null,read:async()=>markdown,readBinary:async()=>new Uint8Array([1,2,3]).buffer,adapter:{exists:async path=>writes.has(path),read:async path=>{if(!writes.has(path))throw Error();return writes.get(path);},write:async(path,value)=>writes.set(path,value)}},workspace:{onLayoutReady:fn=>{events.ready=fn;},on:(event,fn)=>{events[event]=fn;},getActiveFile:()=>note},metadataCache:{getFirstLinkpathDest:path=>path==='photo.png'?photo:new TFile('secret.md'),getFileCache:()=>({embeds:[{link:'photo.png',original:'![[photo.png]]',position:{start:{offset:0},end:{offset:14}}},{link:'secret.md',original:'![[secret.md]]',position:{start:{offset:15},end:{offset:29}}}]})}};
  const plugin={app,pilotDirectory:'config/plugin',addCommand:c=>commands.push(c),registerEvent:()=>{},workspaces:{auth:()=> 'Basic fake',session:async()=>({workspaceId:'1'.repeat(32)})},unifiedVault:{saved:async()=>({workspaceId:'1'.repeat(32)})},freeRelay:{session:async()=>null},core:{services:{setting:{currentSettings:()=>({encrypt:encrypted})},path:{path2id:async path=>path}}}};
  const module={exports:{}};
  vm.runInNewContext(compiled,{module,exports:module.exports,require:()=>({Modal,Setting,TFile,getLinkpath:s=>s.split('#')[0],Notice:class{},Component:class{load(){}unload(){}},MarkdownRenderer:{render:async(app,md,el)=>{rendered.push(md);el.innerHTML=md;}},requestUrl:()=>{throw Error('Real transport forbidden');}}),crypto:webcrypto,TextEncoder,Uint8Array,document:{createElement:()=>new Element()},URL:{createObjectURL:()=> 'blob:fake',revokeObjectURL:()=>{}},Blob:class{},navigator:{clipboard:{writeText:async()=>{}}},btoa:s=>Buffer.from(s,'binary').toString('base64')});
@@ -103,16 +103,52 @@ test('corrupt publication index is preserved and reported instead of silently re
  assert.equal(f.writes.get('config/plugin/publication-index.json'),'{broken');
 });
 
-test('settings summary loads on selection, shows storage/index state, and refreshes after confirmed revocation',async()=>{
- const f=await componentFixture(),root=new Element();let entries=[{id:'1'.repeat(32),title:'Published note',url:'https://arcalink.ru/p/'+('1'.repeat(32)),mode:'copy',indexed:false,updated:1700000000}];
- f.publications.api=async(action,body)=>{f.calls.push({action,body});if(action==='list')return {publications:entries};if(action==='remove'){entries=[];return {removed:true};}throw Error('Unexpected action');};
- const load=f.publications.render(root);assert.equal(f.calls.length,0,'Hidden settings must not fetch publication lists');await load();
+function contextActions(f,file,event='file-menu'){
+ const items=[];
+ const menu={addItem(build){const item=new Control();item.setTitle=item.setButtonText;item.setIcon=()=>item;build(item);items.push(item);}};
+ if(event==='editor-menu')f.events[event](menu,{}, {file});
+ else f.events[event](menu,file);
+ return items;
+}
+
+test('settings list retains links and the command palette retains account-wide management',async()=>{
+ const f=await componentFixture(),root=new Element(),url='https://arcalink.ru/p/example';
+ f.publications.api=async(action)=>{assert.equal(action,'list');return {publications:[{title:'Published note',url,mode:'copy',indexed:false,updated:1700000000}]};};
+ await f.publications.render(root)();
  assert.ok(root.children.some(c=>c.text==='Опубликовано заметок: 1'));
  const row=f.settings.find(s=>s.name==='Published note');assert.match(row.desc,/Независимая копия.*Без индексации/);
- row.buttons.find(b=>b.text==='Снять с публикации').click();assert.equal(f.calls.filter(c=>c.action==='remove').length,0,'Revocation requires explicit confirmation');
- const confirm=f.modals.at(-1),button=f.settings.find(s=>s.parent===confirm.contentEl).buttons[0];await button.click();await new Promise(resolve=>setImmediate(resolve));
- assert.ok(root.children.some(c=>c.text==='Опубликовано заметок: 0'));assert.equal(f.calls.filter(c=>c.action==='remove').length,1);
- f.publications.init();assert.ok(f.commands.some(c=>c.id==='publish-note'));assert.ok(f.commands.some(c=>c.id==='manage-publications'));
+ assert.equal(row.descEl.children.find(c=>c.tag==='a').href,url);
+ assert.deepEqual(f.settings.flatMap(s=>s.buttons.map(b=>b.text)),['Обновить список','Скопировать ссылку']);
+ f.publications.init(s=>s);assert.ok(f.commands.some(c=>c.id==='manage-publications'));
+});
+
+test('file and editor menus revoke only the selected Markdown note after confirmation',async()=>{
+ const f=await componentFixture(),workspace='1'.repeat(32),file=new f.TFile('other/note.md');
+ const key=await f.publications.sourceKey(workspace,file.path);
+ const entries=[{workspace,source_key:await f.publications.sourceKey(workspace,f.note.path),id:'active'},
+  {workspace:'elsewhere',source_key:key,id:'unrelated'},{workspace,source_key:key,id:'selected',title:'Selected'}];
+ f.publications.api=async(action,body)=>{f.calls.push({action,body});return {publications:entries};};
+ f.publications.init(s=>s);
+ // Native macOS callbacks may supply no DOM event. Before the index loads, the
+ // fallback must still resolve the selected note and offer the existing page.
+ const cold=contextActions(f,file);
+ await cold[0].click();
+ const fallback=f.settings.find(s=>s.parent===f.modals.at(-1).contentEl);
+ assert.deepEqual(fallback.buttons.map(b=>b.text),['Обновить публикацию','Снять с публикации']);
+ await new Promise(resolve=>setImmediate(resolve));
+ for(const event of ['file-menu','editor-menu']){
+  assert.equal(contextActions(f,new f.TFile('photo.png'),event).length,0);
+  assert.equal(contextActions(f,null,event).length,0);
+  const items=contextActions(f,file,event);
+  assert.deepEqual(items.map(i=>i.text),['Обновить публикацию','Снять с публикации']);
+  await items[1].click();
+  assert.match(f.modals.at(-1).contentEl.children[0].text,/Selected/);
+  assert.deepEqual(contextActions(f,new f.TFile('private.md'),event).map(i=>i.text),['Публикация в интернете…']);
+ }
+ const confirm=f.settings.find(s=>s.parent===f.modals.at(-1).contentEl);
+ entries.pop();await confirm.buttons[0].click();
+ assert.equal(f.calls.find(c=>c.action==='remove').body.id,'selected');
+ assert.deepEqual(contextActions(f,file).map(i=>i.text),['Публикация в интернете…']);
 });
 test('settings summary reports failed loading and supports retry without claiming an empty account',async()=>{
  const f=await componentFixture(),root=new Element();let failed=true;
@@ -157,14 +193,15 @@ test('publishing status is visible while save is pending and failure allows retr
  assert.equal(f.modals[0].contentEl.children.some(c=>c.tag==='iframe'),true);
 });
 
-test('settings update opens matching source, preserves ID and requires preview before save',async()=>{
+test('context menu update opens matching source, preserves ID and requires preview before save',async()=>{
  const f=await componentFixture(),workspace='1'.repeat(32),key=await f.publications.sourceKey(workspace,f.note.path);
  const p={id:'3'.repeat(32),workspace,source_key:key,title:'Published',url:'https://arcalink.ru/p/id',mode:'reference',updated:1};
  const api=f.publications.api;f.publications.api=async(action,body)=>action==='list'?{publications:[p]}:api(action,body);
- const root=new Element();await f.publications.render(root)();
- const update=f.settings.find(s=>s.name==='Published').buttons.find(b=>b.text==='Обновить публикацию');assert.ok(update);await update.click();
+ f.publications.init(s=>s);
+ await f.publications.refreshMenu();
+ await contextActions(f,f.note).find(item=>item.text==='Обновить публикацию').click();
  assert.equal(f.modals.at(-1).titleEl.text,'Обновить публичную заметку');
- const buttons=f.settings.flatMap(s=>s.buttons),save=buttons.find(b=>b.text==='Обновить публикацию'&&b!==update);
+ const buttons=f.settings.flatMap(s=>s.buttons),save=buttons.find(b=>b.text==='Обновить публикацию');
  assert.equal(save.disabled,true);assert.equal(f.calls.some(c=>c.action==='save'),false);
  await buttons.find(b=>b.text==='Предпросмотр').click();await save.click();
  assert.equal(f.calls.find(c=>c.action==='save').body.source_key,key);

@@ -1,4 +1,5 @@
 import {hashPublicationStream} from './publication-stream-hash.mjs';
+import type {Menu} from 'obsidian';
 import {Component,MarkdownRenderer,Modal,Notice,Setting,TFile,getLinkpath,requestUrl} from 'obsidian';
 import {publicationHash,publicationEmbed,publicationTypes,replacePublicationLinks,MAX_PUBLICATION_BYTES,publicationAttribute} from './publication-model.mjs';
 import {bytesToBase64} from './folder-model.mjs';
@@ -10,7 +11,7 @@ const BASE='https://arcalink.ru/sync/publish/api/';
 export class NotePublications {
  private activeIds=new Set<string>();
  get hasActivePublications(){return this.activeIds.size>0;}
- published(id:string){this.activeIds.add(id);}
+ published(id:string){this.activeIds.add(id);this.invalidateMenu();}
  rememberPublications(pages:any[]){this.activeIds=new Set(pages.map(p=>p.id));}
  private indexQueue:Promise<any>=Promise.resolve();
  constructor(private plugin:any){}
@@ -20,21 +21,89 @@ export class NotePublications {
   try{const value=JSON.parse(await adapter.read(this.indexPath));if(!value||Array.isArray(value)||typeof value!=='object'||Object.values(value).some(v=>typeof v!=='string'||!/^[a-f0-9]{64}$/.test(v)))throw Error();return value;}
   catch{throw Error('Не удалось прочитать список публикаций. Файл сохранён; восстановите publication-index.json из резервной копии.');}
  }
- async sourceKey(workspace:string,path:string){
-  return this.indexQueue=this.indexQueue.catch(()=>{}).then(async()=>{const index=await this.index(),key=workspace+':'+path;index[key]??=await publicationHash(new TextEncoder().encode(key));await this.plugin.app.vault.adapter.write(this.indexPath,JSON.stringify(index));return index[key];});
+ async sourceKey(workspace:string,path:string,remember=true){
+  return this.indexQueue=this.indexQueue.catch(()=>{}).then(async()=>{
+   const index=await this.index(),key=workspace+':'+path;
+   if(index[key])return index[key];
+   const hash=await publicationHash(new TextEncoder().encode(key));
+   if(remember){index[key]=hash;await this.app.vault.adapter.write(this.indexPath,JSON.stringify(index));}
+   return hash;
+  });
  }
  async renamed(file:TFile,old:string){
   await (this.indexQueue=this.indexQueue.catch(()=>{}).then(async()=>{const index=await this.index();for(const key of Object.keys(index)){const path=key.slice(33);if(path===old||path.startsWith(old+'/')){index[key.slice(0,33)+file.path+path.slice(old.length)]=index[key];delete index[key];}}await this.plugin.app.vault.adapter.write(this.indexPath,JSON.stringify(index));}));
+  for(const path of [...this.publishedPaths]){
+   if(path===old||path.startsWith(old+'/')){
+    this.publishedPaths.delete(path);this.publishedPaths.add(file.path+path.slice(old.length));
+   }
+  }
+  this.menuRevision++;this.menuRefreshAt=0;
  }
- init(){
+ private publishedPaths=new Set<string>();
+ private menuRefreshAt=0;
+ private menuRevision=0;
+ private async workspaceId(){
+  const saved=await this.plugin.unifiedVault.saved();
+  return saved?.workspaceId||(await this.plugin.workspaces.session()).workspaceId;
+ }
+ private invalidateMenu(){
+  this.publishedPaths.clear();
+  this.menuRefreshAt=0;
+  void this.refreshMenu();
+ }
+ private async refreshMenu(){
+  if(Date.now()<this.menuRefreshAt)return;
+  this.menuRefreshAt=Date.now()+30000;
+  const revision=++this.menuRevision;
+  try{
+   const workspace=await this.workspaceId();
+   if(!workspace){if(revision===this.menuRevision)this.publishedPaths.clear();return;}
+   const {publications}=await this.api('list',{});
+   await this.indexQueue.catch(()=>{});
+   const index=await this.index(),prefix=workspace+':';
+   const keys=new Set(publications.filter((p:any)=>p.workspace===workspace).map((p:any)=>p.source_key));
+   const paths=Object.entries(index).filter(([path,key])=>path.startsWith(prefix)&&keys.has(key)).map(([path])=>path.slice(prefix.length));
+   if(revision===this.menuRevision)this.publishedPaths=new Set(paths);
+  }catch{if(revision===this.menuRevision)this.publishedPaths.clear();}
+ }
+ init(translate:(text:string)=>string){
   this.plugin.registerEvent(this.plugin.app.vault.on('rename',(file:any,old:string)=>{void this.renamed(file,old).catch(e=>new Notice(e.message));}));
   this.plugin.addCommand({id:'publish-note',name:'Опубликовать заметку в интернете',callback:()=>this.open(this.plugin.app.workspace.getActiveFile())});
   this.plugin.addCommand({id:'manage-publications',name:'Управление публичными заметками',callback:()=>void this.manage().catch(e=>new Notice(e.message))});
-  this.plugin.registerEvent(this.plugin.app.workspace.on('file-menu',(menu:any,file:any)=>{
-   if(file instanceof TFile&&file.extension==='md')menu.addItem((item:any)=>item.setTitle('Опубликовать в интернете').setIcon('globe').onClick(()=>this.open(file)));
-  }));
+  const addActions=(menu:Menu,file:TFile|null)=>{
+   if(!(file instanceof TFile)||file.extension!=='md')return;
+   void this.refreshMenu();
+   if(this.publishedPaths.has(file.path)){
+    menu.addItem(item=>item.setTitle(translate('Обновить публикацию')).setIcon('globe').onClick(()=>this.open(file)));
+    menu.addItem(item=>item.setTitle(translate('Снять с публикации')).setIcon('link-2-off').onClick(async()=>{
+     try{
+      const {old}=await this.findPublication(file,false);
+      if(old)this.confirmRemoval(old);
+      else{this.invalidateMenu();new Notice('Эта заметка не опубликована');}
+     }catch(e){new Notice((e as Error).message);}
+    }));
+   }else{
+    menu.addItem(item=>item.setTitle(translate('Публикация в интернете…')).setIcon('globe').onClick(async()=>{
+     try{
+      const publication=await this.findPublication(file);
+      if(!publication.old){await this.prepare(file,publication);return;}
+      this.invalidateMenu();
+      const actions=new Modal(this.app);
+      actions.titleEl.setText(publication.old.title);
+      new Setting(actions.contentEl)
+       .addButton(b=>b.setButtonText('Обновить публикацию').onClick(()=>{actions.close();this.open(file);}))
+       .addButton(b=>b.setButtonText('Снять с публикации').onClick(()=>{actions.close();this.confirmRemoval(publication.old);}));
+      actions.open();
+     }catch(e){new Notice((e as Error).message);}
+    }));
+   }
+  };
+  const workspace=this.app.workspace;
+  workspace.onLayoutReady(()=>void this.refreshMenu());
+  this.plugin.registerEvent(workspace.on('file-menu',addActions));
+  this.plugin.registerEvent(workspace.on('editor-menu',(menu:Menu,_editor:unknown,view:{file:TFile|null})=>addActions(menu,view.file)));
  }
- open(file:TFile|null){if(!file||file.extension!=='md'){new Notice('Выберите Markdown-заметку');return;}void this.prepare(file).catch(e=>new Notice(e.message));}
+ open(file:TFile|null){if(!file||file.extension!=='md'){new Notice('Выберите Markdown-заметку');return;}return this.prepare(file).catch(e=>new Notice(e.message));}
  async update(p:any){
   const saved=await this.plugin.unifiedVault.saved(),session=await this.plugin.workspaces.session();
   if((saved?.workspaceId||session.workspaceId)!==p.workspace)throw Error('Переключитесь на хранилище исходной заметки, чтобы обновить публикацию');
@@ -65,13 +134,18 @@ export class NotePublications {
   if(r.status!==200)throw Error(responseError(r,'Публикация временно недоступна'));
   return r.json;
  }
- async prepare(file:TFile){
-  const app=this.plugin.app,saved=await this.plugin.unifiedVault.saved(),session=await this.plugin.workspaces.session();
-  const workspace=saved?.workspaceId||session.workspaceId;
+ private async findPublication(file:TFile,remember=true){
+  const workspace=await this.workspaceId();
   if(!workspace)throw Error('Сначала подключите серверное хранилище');
-  const source_key=await this.sourceKey(workspace,file.path);
+  const source_key=await this.sourceKey(workspace,file.path,remember);
+  const list=await this.api('list',{});
+  const old=list.publications.find((p:any)=>p.workspace===workspace&&p.source_key===source_key);
+  return {workspace,source_key,old};
+ }
+ async prepare(file:TFile,publication?:{workspace:string,source_key:string,old:any}){
+  const app=this.app;
+  const {workspace,source_key,old}=publication??await this.findPublication(file);
   await this.api('limits',{});
-  const list=await this.api('list',{}),old=list.publications.find((p:any)=>p.source_key===source_key);
   const markdown=await app.vault.read(file),cache=app.metadataCache.getFileCache(file);
   if(!cache)throw Error('Дождитесь индексации заметки и повторите публикацию');
   const assets:any[]=[],byPath=new Map<string,any>(),replacements:any[]=[],warnings:string[]=[];
@@ -106,7 +180,6 @@ export class NotePublications {
   el.createEl('p',{text:'Общедоступные страницы вашего аккаунта. Изменения заметок публикуются только вручную.'});
   const summary=el.createEl('p',{text:'Обновите список, чтобы увидеть опубликованные заметки.'});
   const controls=new Setting(el).setName('Управление публикациями');
-  controls.addButton(b=>b.setButtonText('Опубликовать текущую заметку').onClick(()=>this.open(this.app.workspace.getActiveFile())));
   let refresh:any,busy=false;
   controls.addButton(b=>{refresh=b;b.setButtonText('Обновить список').onClick(()=>void load());});
   const rows=el.createEl('div');
@@ -118,20 +191,18 @@ export class NotePublications {
     for(const p of publications){
      const row=new Setting(rows).setName(p.title).setDesc((p.mode==='copy'?'Независимая копия':'Исходные вложения')+' · '+(p.indexed?'Индексация разрешена':'Без индексации')+' · '+new Date(p.updated*1000).toLocaleString());
      row.descEl.createEl('br');row.descEl.createEl('a',{text:'Открыть страницу',href:p.url,attr:{target:'_blank',rel:'noopener noreferrer'}});
-     this.updateButton(row,p);
      row.addButton(b=>b.setButtonText('Скопировать ссылку').onClick(()=>void navigator.clipboard.writeText(p.url).catch(()=>new Notice(p.url))));
-     row.addButton(b=>b.setButtonText('Снять с публикации').onClick(()=>this.confirmRemoval(p,()=>void load())));
     }
    }catch(e){summary.setText((e as Error).message||'Не удалось загрузить публикации');}
    finally{busy=false;refresh.setDisabled(false);}
   };
   return load;
  }
- confirmRemoval(p:any,done:()=>void){
+ confirmRemoval(p:any,done?:()=>void){
   const confirm=new Modal(this.app);confirm.titleEl.setText('Снять с публикации?');
   confirm.contentEl.createEl('p',{text:p.title+' — страница и её вложения станут недоступны по публичным ссылкам.'});
   new Setting(confirm.contentEl).addButton(c=>c.setButtonText('Снять с публикации').setWarning().onClick(async()=>{
-   c.setDisabled(true);try{await this.api('remove',{id:p.id});this.activeIds.delete(p.id);confirm.close();done();new Notice('Публикация удалена');}
+   c.setDisabled(true);try{await this.api('remove',{id:p.id});this.activeIds.delete(p.id);this.invalidateMenu();confirm.close();done?.();new Notice('Публикация удалена');}
    catch(e){c.setDisabled(false);new Notice((e as Error).message);}
   }));confirm.open();
  }

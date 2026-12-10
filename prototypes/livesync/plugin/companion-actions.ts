@@ -93,7 +93,7 @@ export class CompanionActions {
   if((profile.mode||'cloud')!==configuration.mode)throw fail('action-link-binding-changed');
   if(profile.email!==session.email||profile.pluginDeviceId!==session.deviceId)throw fail('action-link-binding-changed');
   if(profile.response?.context.nonce===request.nonce){await this.write('actions-response.json',profile.response);return;}
-  const configurationId=this.state.configurationId,peer=configuration.mode==='p2p'?await this.peerService.enroll(profile,bound):undefined;
+  const configurationId=this.state.configurationId,peer=configuration.mode==='p2p'?await this.peerService.enroll(profile,bound,request.noteTextConsent===true,request.presentationConsent===true?configuration.exchangeFolder:undefined,request.presentationFavoritesFolder,request.presentationAttachmentsFolder):undefined;
   const latestBound=await this.binding(),latestConfiguration=await this.capability(latestBound);
   if(this.disposed||latestBound.session.deviceId!==session.deviceId||latestBound.session.email!==session.email||latestBound.workspaceId!==workspaceId||this.state.configurationId!==configurationId||JSON.stringify(latestConfiguration)!==JSON.stringify(configuration))throw fail('action-binding-changed');
   const response=await sealActionLink(request,{...configuration,configurationId,outboxKey:profile.key,peer},session.refreshToken);
@@ -161,7 +161,7 @@ export class CompanionActions {
     }
     const action=isPeer?header:await this.action(profile,id);
     const admit=async()=>this.admit(frozen,profile,action.intent.path,isPeer);
-    const result=isPeer?await this.peerService.send(profile,action,this.store(id),await this.key(profile,id),admit):await executeCompanionAction(action,{api,admit,codec:async()=>new CompanionActionCodec(settings,fetcher,async(path:string)=>this.admit(frozen,profile,path)),
+    const result=isPeer?await this.peerService.send(profile,action,this.store(id),await this.key(profile,id),admit):await executeCompanionAction(action,{api,admit,preparedCreate:undefined,codec:async()=>new CompanionActionCodec(settings,fetcher,async(path:string)=>this.admit(frozen,profile,path)),
      predecessor:async(prior:string)=>this.receipt(profile,await this.action(profile,prior,true))});
     if(result.state==='confirmed'){
      await this.store(id).receipt(await sealActionReceipt(action,result,await this.key(profile,id)));

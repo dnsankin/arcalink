@@ -12,6 +12,10 @@ ArcaLink Sync синхронизирует заметки Obsidian между у
 
 ### История версий
 
+**1.0.59** от 10.12.2026 — В контекстном меню файла и редактора можно опубликовать заметку, обновить страницу по прежней ссылке или снять её с публикации после подтверждения. В настройках остались список страниц и копирование ссылок.
+
+**1.0.58** от 03.12.2026 (сборка для ручной установки) — Совместимый Компаньон получает заметки, задачи, файлы обмена и разрешённые вложения по Free/P2P без запуска Obsidian на телефоне. Для чтения нужен доступный получатель и разрешение в настройках Компаньона.
+
 **1.0.56** от 02.12.2026 — Исправлена проверка вложений от 512 МиБ при публикации заметки. Предпросмотр теперь принимает ссылку на синхронизированную модель SKP такого размера.
 
 **1.0.55** от 30.11.2026 — Лимит личной синхронизации по умолчанию увеличен до 2 ГиБ на файл. При обновлении прежние значения 50 и 300 МиБ заменяются на 2 048 МиБ. Для облака ArcaLink перед обработкой файла больше 300 МиБ плагин проверяет свободное место. При нехватке места или недоступности проверки файл остаётся на устройстве.
@@ -149,7 +153,7 @@ ArcaLink Sync синхронизирует заметки Obsidian между у
 
 ### Публичные страницы заметок
 
-В меню Markdown-заметки выберите «Опубликовать в интернете». Перед публикацией проверьте предпросмотр и список вложений. Страница и скачивание файлов доступны всем, у кого есть ссылка, даже при выключенной индексации. Изменения публикуются вручную; командой «Управление публичными заметками» можно скопировать ссылку или отозвать страницу.
+В контекстном меню опубликованной Markdown-заметки выберите «Обновить публикацию» или «Снять с публикации». Снятие требует подтверждения. Для первой публикации выберите «Публикация в интернете…». Этот пункт также проверяет статус страницы, пока загружается список публикаций. Перед публикацией проверьте предпросмотр и список вложений. Страница и скачивание файлов доступны всем, у кого есть ссылка, даже при выключенной индексации. Изменения публикуются вручную; командой «Управление публичными заметками» можно скопировать ссылку или отозвать страницу.
 
 Для зашифрованного хранилища выбранные вложения сохраняются отдельной открытой копией. Для незашифрованного можно выбрать копию или чтение исходных серверных файлов без дублирования. Изменение/удаление исходника или очистка облачного хранилища может сделать вложение недоступным до обновления публикации. Одинаковые публичные оригиналы аккаунта хранятся один раз. Другие заметки не публикуются автоматически; шифрование исходного vault не меняется.
 
@@ -198,6 +202,10 @@ ArcaLink Sync synchronizes Obsidian notes between devices through the ArcaLink s
 The [Android companion](https://arcalink.ru/android) provides note and task-list widgets, quick entries, photos and voice. Mobile assistant settings can add its APK from any device to the shared exchange folder; devices syncing that folder receive the file. Android installation remains manual. In version 1.0.30, a compatible companion can transfer ordinary files itself after connection approval in both apps. The plugin continues to handle shared folders and collaborative notes; Free requires an available second device.
 
 ## Version history
+
+**1.0.59**, 2026-12-10 — Use the file or editor context menu to publish a note, update its existing page at the same URL, or unpublish it after confirmation. Settings still lists public pages and lets you copy their links.
+
+**1.0.58**, 2026-12-03 (manual installation build) — Compatible Companion versions can read notes, tasks, Exchange files and permitted attachments over Free/P2P without launching Obsidian on the phone. Reads require a reachable receiver and permission in Companion settings.
 
 **1.0.56**, 2026-12-02 — Fixed attachment verification when publishing notes with files of 512 MiB or larger. Preview now accepts links to synced SKP models of this size.
 
@@ -336,7 +344,7 @@ The language selector is at the top of the plugin settings. Choose **Same as Obs
 
 ## Public note pages
 
-Choose “Publish on the web” from a Markdown note's menu, inspect the preview and attachment list, then confirm publishing. Anyone with the link can read the page and download attachments, even with indexing disabled. Updates are manual. Use “Manage public notes” to copy links or revoke pages.
+Right-click a published Markdown note to choose “Update publication” or “Unpublish”. For a new page, choose “Web publication…”, inspect the preview and attachments, then confirm. “Web publication…” also checks the page status while the publication list is loading. Anyone with the link can read the page and download attachments, even with indexing disabled. Updates are manual. To take a page offline, choose “Unpublish” in the same menu and confirm. Use “Manage public notes” to copy links or revoke pages.
 
 Encrypted vaults require separate unencrypted copies of selected attachments. For unencrypted vaults, choose independent copies or read existing server files without duplication. Changing/deleting source files or clearing cloud storage may make attachments unavailable until the publication is updated. Identical public originals are stored once per account. Other notes are not published automatically; source-vault encryption is preserved.
 
