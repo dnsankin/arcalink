@@ -134,7 +134,7 @@ await writeFile(configSyncPath,configSyncSource.replace(configSyncRibbon,''));
 
 const shared2Sources=(await readdir(path.join(root,'plugin'))).filter(name=>/^shared2.*\.(?:ts|mjs)$/.test(name)).sort();
 const actionSources=(await readdir(path.join(root,'plugin'))).filter(name=>/^companion-(?:actions?[^/]*|peer-(?:action-|presentation)[^/]*|widget-scopes)\.(?:ts|mjs)$/.test(name));
-for (const name of [...shared2Sources,...actionSources,'personal-file-limit.mjs','shared-folder-provider.ts','shared-folder-blobs.mjs','large-content-gate.mjs','local-backups.ts','display-log-queue.mjs','local-backup-store.mjs','local-backup-hooks.mjs','local-backup-restore.mjs','main.ts','companion-sync.ts','companion-ownership.ts','companion-ownership-model.mjs','companion-local-snapshot.mjs','companion-key-transfer.mjs','companion-automatic.mjs','companion-peer-proof.mjs','companion-bridge.ts','companion-proof.mjs','mobile-assistant.ts','assistant-download.mjs','publication.ts','publication-model.mjs','publication-stream-hash.mjs','content-retry.mjs','language-settings.ts','settings-state.mjs','vault-controls.ts','unified-vault.ts','free-relay.ts','free-relay-settings.mjs','desktop.ts','pilot-http.mjs','client-version.mjs','workspaces.ts','replication-drain.mjs','file-encoding.mjs','plugin-sync.mjs','folder-exclusions.mjs','folder-exclusions.ts','folder-rules-ui.ts','folder-rules-tree.mjs','folder-policy.mjs','folder-policy-store.mjs','folder-policies.ts','folder-local-database.mjs','folder-cleanup.mjs','folder-crypto.mjs','folder-mode-proof.mjs','environment.mjs','sync-parameters.mjs','sync-feedback.mjs','mobile-sync-state.mjs','mobile-sync-status.ts','startup-notices.mjs','folders.ts','shared-folder-picker.ts','folder-model.mjs','telegram.ts','telegram-users.mjs','remote-deletion.mjs', 'recovery.mjs', 'storage-warning.mjs', 'collaboration.ts', 'collab-diff.mjs','diagnostic.mjs','localized-obsidian.ts','message-language.mjs','message-catalog.mjs','notice-message.mjs']) {
+for (const name of [...shared2Sources,...actionSources,'personal-file-limit.mjs','shared-folder-provider.ts','shared-folder-blobs.mjs','large-content-gate.mjs','local-backups.ts','display-log-queue.mjs','local-backup-store.mjs','local-backup-hooks.mjs','local-backup-restore.mjs','main.ts','companion-sync.ts','companion-ownership.ts','companion-ownership-model.mjs','companion-local-snapshot.mjs','companion-key-transfer.mjs','companion-automatic.mjs','companion-peer-proof.mjs','companion-bridge.ts','companion-proof.mjs','mobile-assistant.ts','assistant-download.mjs','publication.ts','publication-model.mjs','publication-stream-hash.mjs','content-retry.mjs','language-settings.ts','settings-state.mjs','vault-controls.ts','unified-vault.ts','free-relay.ts','free-relay-settings.mjs','desktop.ts','pilot-http.mjs','client-version.mjs','workspaces.ts','replication-drain.mjs','file-encoding.mjs','plugin-sync.mjs','folder-exclusions.mjs','folder-exclusions.ts','folder-rules-ui.ts','folder-rules-tree.mjs','folder-policy.mjs','folder-policy-store.mjs','folder-policies.ts','folder-local-database.mjs','folder-cleanup.mjs','folder-crypto.mjs','folder-mode-proof.mjs','environment.mjs','sync-parameters.mjs','sync-feedback.mjs','mobile-note-priority.mjs','mobile-sync-state.mjs','mobile-sync-status.ts','startup-notices.mjs','folders.ts','shared-folder-picker.ts','folder-model.mjs','telegram.ts','telegram-users.mjs','remote-deletion.mjs', 'recovery.mjs', 'storage-warning.mjs', 'collaboration.ts', 'collab-diff.mjs','diagnostic.mjs','localized-obsidian.ts','message-language.mjs','message-catalog.mjs','notice-message.mjs']) {
   const input = path.join(root, 'plugin', name), output = path.join(source, 'src', name);
   if (communityRelease && ['free-relay.ts', 'workspaces.ts'].includes(name)) {
     await writeFile(output, patchCommunityOnboarding(await readFile(input, 'utf8'), name));
@@ -256,6 +256,28 @@ await copyFile(path.join(root,'tests/content-retry.integration.unit.spec.ts'),pa
 await prepareUnitTests(root, source);
 execFileSync('npm', ['ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: source, env, stdio: 'inherit' });
 await patchMaintainedEngine(source,{foldersLab});
+// Only the personal mobile cloud replicator gets a bounded outbound queue.
+const mobileEngine = path.join(source, 'node_modules/@vrtmrz/livesync-commonlib/dist/replication/couchdb/LiveSyncReplicator.js');
+const mobileSource = await readFile(mobileEngine, 'utf8');
+const priorityImport = path.relative(path.dirname(mobileEngine), path.join(source, 'src/mobile-note-priority.mjs')).split(path.sep).join('/');
+const pushMarker = 'syncOptionBase.push = {};';
+const liveMarker = 'const syncMode = "sync";\n          const syncResult = await this.processSync(';
+const processMarker = 'const gen = genReplication(syncHandler, controller.signal);';
+for (const marker of [pushMarker, liveMarker, processMarker]) {
+  if (mobileSource.split(marker).length !== 2) throw Error('Unexpected mobile replication boundary');
+}
+await writeFile(mobileEngine, 'import {watchMobileNote} from ' + JSON.stringify(priorityImport) + ';\n' + mobileSource
+  .replace(pushMarker, pushMarker + `
+      if (!this.env.replicationDirection && this.isMobile()) {
+        syncOptionBase.push = {batch_size: Math.min(setting.batch_size, 4), batches_limit: 1};
+      }`)
+  .replace(liveMarker, `const syncMode = "sync";
+          if (!this.env.replicationDirection && this.isMobile() && !setting.encrypt) {
+            syncHandler.watchNote = signal => watchMobileNote(this, localDB, db, signal);
+          }
+          const syncResult = await this.processSync(`)
+  .replace(processMarker, processMarker + '\n    syncHandler.watchNote?.(controller.signal);'));
+
 const replicationService = path.join(source, 'node_modules/@vrtmrz/livesync-commonlib/dist/services/base/ReplicationService');
 const readinessLog = patchReplicationReadinessLog(await readFile(replicationService+'.js','utf8'), await readFile(replicationService+'.typedReplication.js','utf8'));
 await writeFile(replicationService+'.js', readinessLog.service);
