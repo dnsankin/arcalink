@@ -12,6 +12,8 @@ ArcaLink Sync синхронизирует заметки Obsidian между у
 
 ### История версий
 
+**1.0.61** от 10.12.2026 — В настройках появился подробный расчёт занятого места. Удалённые файлы исключаются из квоты, когда клиент владельца подтвердит, какие фрагменты больше не нужны. Сервер хранит их не менее 30 дней с момента подтверждения. Перед отправкой файла клиент проверяет доступность фрагментов в облаке и повторно загружает недостающие из локальной базы.
+
 **1.0.60** от 10.12.2026 — При автоматической синхронизации на мобильных устройствах изменения открытой Markdown-заметки до 256 КиБ могут уйти в облако раньше крупных вложений. Приоритет действует в личном хранилище без шифрования, если серверная версия есть в истории заметки. Мобильный клиент отправляет до четырёх записей в одном пакете.
 
 **1.0.59** от 10.12.2026 — В контекстном меню файла и редактора можно опубликовать заметку, обновить страницу по прежней ссылке или снять её с публикации после подтверждения. В настройках остались список страниц и копирование ссылок.
@@ -204,6 +206,8 @@ ArcaLink Sync synchronizes Obsidian notes between devices through the ArcaLink s
 The [Android companion](https://arcalink.ru/android) provides note and task-list widgets, quick entries, photos and voice. Mobile assistant settings can add its APK from any device to the shared exchange folder; devices syncing that folder receive the file. Android installation remains manual. In version 1.0.30, a compatible companion can transfer ordinary files itself after connection approval in both apps. The plugin continues to handle shared folders and collaborative notes; Free requires an available second device.
 
 ## Version history
+
+**1.0.61**, 2026-12-10 — Settings now show a storage breakdown. Deleted files stop counting against the quota when the owner’s client confirms which chunks are no longer needed. The server keeps those chunks for at least 30 days after confirmation. Before uploading file metadata, the client checks that the chunks are available in the cloud and uploads missing ones from the local database.
 
 **1.0.60**, 2026-12-10 — Mobile live sync can send edits to the open Markdown note (up to 256 KiB) ahead of large attachments. Priority applies to unencrypted personal vaults when the server revision is in the note’s history. Mobile uploads now use batches of up to four records.
 
