@@ -1,4 +1,4 @@
-import {actionHash,applyCheckboxIntent,validateActionIntent,plannerResult,ACTION_MAX_BYTES} from './companion-action-outbox.mjs';
+import {actionHash,applyCheckboxIntent,validateActionIntent,noteContent,ACTION_MAX_BYTES} from './companion-action-outbox.mjs';
 
 const fail=code=>Object.assign(Error(code),{code});
 const token=value=>typeof value==='string'&&/^[a-zA-Z0-9_-]{8,128}$/.test(value);
@@ -12,7 +12,7 @@ export async function executeCompanionAction(action,{api,codec,admit,predecessor
  const {identity,intent,intentDigest}=action;
  validateActionIntent(intent);
  if(!identity||!['accountId','workspaceId','vaultId','operationId'].every(key=>token(identity[key]))||!digest(intentDigest)||!(action.payload instanceof Uint8Array)||action.payload.length>ACTION_MAX_BYTES)throw fail('action-invalid');
- let payload=intent.kind==='planner-note'?await plannerResult(intent,action.payload,actionHash):action.payload.slice();
+ let payload=await noteContent(intent,action.payload.slice());
  if(intent.kind==='set-checkbox'){
   let source;try{source=new TextDecoder('utf-8',{fatal:true}).decode(payload);}catch{throw fail('action-checkbox-encoding');}
   payload=new TextEncoder().encode(await applyCheckboxIntent(source,intent));
@@ -36,6 +36,13 @@ export async function executeCompanionAction(action,{api,codec,admit,predecessor
   if(typeof predecessor!=='function')throw fail('action-predecessor-pending');
   const prior=await predecessor(intent.predecessor);
   if(prior?.state!=='confirmed'||prior.path!==intent.path||prior.resultHash!==intent.baseHash)throw fail('action-predecessor-pending');
+ }
+ if(!current && intent.requires?.length){
+  if(typeof predecessor!=='function')throw fail('action-predecessor-pending');
+  for(const id of intent.requires){
+   if(id===key.operationId)throw fail('action-intent-invalid');
+   if((await predecessor(id))?.state!=='confirmed')throw fail('action-predecessor-pending');
+  }
  }
  if(!current){
   const proposal=await using(value=>value.prepare(intent.path,payload,intent.kind==='create'?null:intent.baseHash,intent.createdAt));

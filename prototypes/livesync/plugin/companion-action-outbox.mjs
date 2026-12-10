@@ -33,6 +33,20 @@ function path(value) {
   return value;
 }
 export function validateActionIntent(value) {
+  if (value?.kind === 'note-text') {
+    path(value.path);
+    const required = value.requires ?? [];
+    if (!/\.md$/i.test(value.path) || value.path.split('/').some(part => part.startsWith('.')) ||
+        !Number.isSafeInteger(value.createdAt) || value.createdAt < 0 ||
+        !['append', 'edit'].includes(value.change) ||
+        (value.baseHash !== null ? !/^[a-f0-9]{64}$/.test(value.baseHash) : value.change !== 'append' || 'predecessor' in value) ||
+        Object.keys(value).some(key => !['kind','path','createdAt','baseHash','predecessor','change','requires'].includes(key)) ||
+        ('predecessor' in value && !/^[a-zA-Z0-9_-]{8,128}$/.test(value.predecessor)) ||
+        !Array.isArray(required) || required.length > 100 || new Set(required).size !== required.length ||
+        required.some(id => typeof id !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/.test(id)))
+      throw fail('action-intent-invalid');
+    return value;
+  }
   // The payload proves the proposed task edit against the original UTF-8 note. The codec compares baseHash with
   // the current revision before preparing the write. Existing action formats stay exact.
   if (value?.kind === 'planner-note') {
@@ -93,7 +107,7 @@ async function receiptNames(store){
 export async function publishAction(store, identity, intent, payload, secret, onNew) {
   identity = binding(identity); validateActionIntent(intent);
   if (!(payload instanceof Uint8Array) || payload.length > ACTION_MAX_BYTES) throw fail('action-size-invalid');
-  if (intent.kind === 'planner-note') await plannerResult(intent, payload, actionHash);
+  if (intent.kind === 'planner-note' || intent.kind === 'note-text') await noteContent(intent, payload);
   const key = await keys(secret), size = payload.length, payloadHash = await actionHash(payload);
   const intentDigest = await actionHash(canonicalOwnership({identity, intent, size, payloadHash}));
   const result = identity.schema === 2 ? await actionResult(payload, intent) : null;
@@ -202,7 +216,7 @@ export async function readAction(store, expected, secret) {
     payload.set(plain, index * ACTION_CHUNK_BYTES);
   }
   if (await actionHash(payload) !== value.payloadHash) throw fail('action-payload-invalid');
-  if (intent.kind === 'planner-note') await plannerResult(intent, payload, actionHash);
+  if (intent.kind === 'planner-note' || intent.kind === 'note-text') await noteContent(intent, payload);
   if(result && canonicalOwnership(await actionResult(payload,intent))!==canonicalOwnership(result))throw fail('action-payload-invalid');
   return {identity,intent,payload,intentDigest};
 }
@@ -238,8 +252,31 @@ export async function applyCheckboxIntent(before, intent) {
 
 export {plannerResult};
 
+export async function noteContent(intent, payload) {
+  if (intent.kind === 'planner-note') return plannerResult(intent, payload, actionHash);
+  if (intent.kind !== 'note-text') return payload;
+  const invalid = () => fail('action-note-change-invalid');
+  const limit = 4 * 1024 * 1024;
+  if (!(payload instanceof Uint8Array) || payload.length < 4 || payload.length > 2 * limit + 4)
+    throw invalid();
+  const length = new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0);
+  if (length > limit || length > payload.length - 4 || payload.length - 4 - length > limit)
+    throw invalid();
+  const before = payload.subarray(4, 4 + length), after = payload.subarray(4 + length);
+  if (intent.baseHash === null ? length !== 0 : await actionHash(before) !== intent.baseHash)
+    throw invalid();
+  const decoder = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true});
+  let original, updated;
+  try { original = decoder.decode(before); updated = decoder.decode(after); }
+  catch { throw invalid(); }
+  if (updated.includes('\0') || updated === original ||
+      intent.change === 'append' && (!updated.startsWith(original) || !updated.slice(original.length).trim()))
+    throw invalid();
+  return after;
+}
+
 async function actionResult(payload,intent){
-  let output=intent.kind==='planner-note'?await plannerResult(intent,payload,actionHash):payload;
+  let output=await noteContent(intent,payload);
   if(intent.kind==='set-checkbox'){
     let before;try{before=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(payload);}catch{throw fail('action-payload-invalid');}
     output=bytes(await applyCheckboxIntent(before,intent));

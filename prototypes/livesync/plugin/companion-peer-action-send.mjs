@@ -1,4 +1,4 @@
-import {actionHash,readAction,readActionDescriptor,plannerResult,applyCheckboxIntent} from './companion-action-outbox.mjs';
+import {actionHash,readAction,readActionDescriptor,noteContent,applyCheckboxIntent} from './companion-action-outbox.mjs';
 import {isActionRevision} from './companion-action-revision.mjs';
 const fail=code=>Object.assign(Error(code),{code});
 /** Upload only immutable ciphertext, then request guarded receiver dispatch. */
@@ -7,7 +7,7 @@ export async function sendPeerAction({client,store,identity,key,admit}){
  await admit();const action=await readActionDescriptor(store,identity,key),manifest=await store.read('manifest.json');let parsed;try{parsed=JSON.parse(manifest);}catch{throw fail('action-manifest-invalid');}
  let resultHash=action.resultHash,targetSize=action.resultSize;
  async function loadResult(){
-  const full=await readAction(store,identity,key);let resultBytes=full.intent.kind==='planner-note'?await plannerResult(full.intent,full.payload,actionHash):full.payload;
+  const full=await readAction(store,identity,key);let resultBytes=await noteContent(full.intent,full.payload);
   if(full.intent.kind==='set-checkbox'){let before;try{before=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(resultBytes);}catch{throw fail('action-checkbox-encoding');}resultBytes=new TextEncoder().encode(await applyCheckboxIntent(before,full.intent));}
   resultHash=await actionHash(resultBytes);targetSize=resultBytes.length;
  }

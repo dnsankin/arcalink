@@ -15,8 +15,17 @@ async function mac(secret,purpose,value){
 }
 export function actionLinkRequestBody(request){
  if(!validOwnershipIdentity(request)||request.phase!=='actions-prepare'||request.independentActions!==1||!uuid(request.localVaultId)||!uuid(request.pluginDeviceId)||request.companionDeviceId===request.pluginDeviceId||typeof request.email!=='string'||request.email.length>254||!request.email.includes('@'))throw fail();
+ if('noteTextConsent' in request && request.noteTextConsent!==true)throw fail();
+ for(const field of ['presentationFavoritesFolder','presentationAttachmentsFolder']){
+  if(field in request && (request.presentationConsent!==true||!safeCompanionPath(request[field])))throw fail();
+ }
+ if('presentationConsent' in request && request.presentationConsent!==true)throw fail();
  return {...ownershipIdentity(request),phase:'actions-prepare',independentActions:1,localVaultId:request.localVaultId,
-  pluginDeviceId:request.pluginDeviceId,email:request.email,keyTransfer:request.keyTransfer};
+  pluginDeviceId:request.pluginDeviceId,email:request.email,keyTransfer:request.keyTransfer,
+  ...(request.noteTextConsent===true?{noteTextConsent:true}:{}),
+  ...(request.presentationConsent===true?{presentationConsent:true}:{}),
+  ...(request.presentationFavoritesFolder!==undefined?{presentationFavoritesFolder:request.presentationFavoritesFolder}:{}),
+  ...(request.presentationAttachmentsFolder!==undefined?{presentationAttachmentsFolder:request.presentationAttachmentsFolder}:{})};
 }
 export async function actionLinkRequestProof(request,secret){return mac(secret,ACTION_LINK_PURPOSE+'/request',actionLinkRequestBody(request));}
 export async function actionLinkEnvelopeProof(envelope,secret){

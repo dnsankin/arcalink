@@ -13,6 +13,9 @@ import {createPeerActionIngress} from './companion-peer-action-ingress.mjs';
 import {createPeerActionDispatch} from './companion-peer-action-dispatch.mjs';
 import {createPeerActionCipherStore} from './companion-peer-action-cipher-store.mjs';
 import {openPeerActionClient} from './companion-peer-action-client.mjs';
+import {safeCompanionPath} from './companion-proof.mjs';
+import {createPeerPresentation} from './companion-peer-presentation.mjs';
+import {decodeBinary} from '@vrtmrz/livesync-commonlib/compat/string_and_binary/convert';
 import {sendPeerAction} from './companion-peer-action-send.mjs';
 import {createPeerActionResults} from './companion-peer-action-results.mjs';
 const fail=(code:string)=>Object.assign(Error(code),{code});
@@ -68,31 +71,74 @@ export class CompanionPeerActionService{
    const result=await run({grantId:grant.grantId,peerId,operationId:identity.operationId,key,recoverOnly});if(result.state==='confirmed'){await results.put(grant.grantId,grant.sourceVaultId,identity.operationId,result);if(staging.release)await staging.release(identity,key,async()=>result);}return result;
    }finally{this.dispatchBusy=false;}
   }});
-  protocol=createPeerActionProtocol({registry,receiverPeerId:host.serverPeerId,execute:async(input:any)=>(input.method==='dispatch'||input.method==='recover')?ingress.execute(input):services.replicator.runWithActiveReplicatorContext(async(context:any)=>{if(context?.replicator?.rawHost!==host)throw fail('action-binding-changed');return ingress.execute(input);}),onSessionReset:((peer:string)=>ingress.leave(peer)) as any,authenticatePair:async(peerId:string,input:any,signal:AbortSignal)=>services.replicator.runWithActiveReplicatorContext(async(context:any)=>{
+  const presentation=createPeerPresentation({plugin:p,db:main,decodeBinary,privateId:await privateDb.db.id()});
+  protocol=createPeerActionProtocol({registry,receiverPeerId:host.serverPeerId,execute:async(input:any)=>(input.method==='dispatch'||input.method==='recover')?ingress.execute(input):services.replicator.runWithActiveReplicatorContext(async(context:any)=>{if(context?.replicator?.rawHost!==host)throw fail('action-binding-changed');return input.method.startsWith('presentation-')?presentation.execute(input):ingress.execute(input);}),
+   publishBlock:async(peer:string,id:string,bytes:Uint8Array)=>channel.blocks.publish(peer,id,bytes),
+   enablePresentation:async({grant,peerId,exchangeFolder,favoritesFolder,attachmentsFolder,requestCurrent}:any)=>{
+    const approved=async()=>safeCompanionPath(exchangeFolder)&&[favoritesFolder,attachmentsFolder].every(value=>value===undefined||safeCompanionPath(value))&&await requestCurrent()&&await current()&&await this.persistentAccepted(host,peerId)===grant.sourcePeerName;
+    const updated={...grant,presentation:1,exchangeFolder};
+    for(const [key,value] of Object.entries({favoritesFolder,attachmentsFolder})){if(value!==undefined)updated[key]=value;else delete updated[key];}
+    await registry.enablePresentation(updated,approved);
+    if(!await approved())throw fail('action-grant-not-admitted');
+    return registry.get(grant.grantId);
+   },
+   enableNoteText:async({grant,peerId,requestCurrent}:any)=>{
+    const approved=async()=>await requestCurrent()&&await current()&&await this.persistentAccepted(host,peerId)===grant.sourcePeerName;
+    await registry.enableNoteText({...grant,noteText:true},approved);
+    if(!await approved())throw fail('action-grant-not-admitted');
+    return registry.get(grant.grantId);
+   },onSessionReset:((peer:string)=>{ingress.leave(peer);presentation.leave(peer);}) as any,authenticatePair:async(peerId:string,input:any,signal:AbortSignal)=>services.replicator.runWithActiveReplicatorContext(async(context:any)=>{
    if(context?.replicator?.rawHost!==host)throw fail('action-binding-changed');
    if(signal.aborted||!await current())throw fail('action-binding-changed');const name=await this.persistentAccepted(host,peerId);if(signal.aborted||!name||!input||input.account!==account||input.workspace!==workspace)throw fail('action-peer-not-approved');
-   if(input.step==='capabilities'&&Object.keys(input).sort().join(',')==='account,step,workspace')return {...privateDb.binding,plannerNotes:true};
+   if(input.step==='capabilities'&&Object.keys(input).sort().join(',')==='account,step,workspace')return {...privateDb.binding,plannerNotes:true,noteText:true,presentation:1,presentationFavorites:1,presentationAttachments:1};
    if(input.step!=='enroll'||Object.keys(input).sort().join(',')!=='account,grant,step,workspace')throw fail('action-grant-invalid');
    const grant=input.grant;if(grant?.sourcePeerName!==name||grant.formatProof!==await actionGrantFormatProof(grant.secret,this.format())||await this.persistentAccepted(host,peerId)!==name)throw fail('action-grant-not-admitted');
-   await registry.enroll(grant,async()=>!signal.aborted&&await current()&&await this.persistentAccepted(host,peerId)===name);if(signal.aborted||!await current()||await this.persistentAccepted(host,peerId)!==name)throw fail('action-grant-not-admitted');return {grantId:grant.grantId,proof:await actionGrantProof(grant.secret,grant)};
+   const stillApproved=async()=>!signal.aborted&&await current()&&await this.persistentAccepted(host,peerId)===name;
+   await registry.enroll(grant,stillApproved);
+   if(!await stillApproved())throw fail('action-grant-not-admitted');return {grantId:grant.grantId,proof:await actionGrantProof(grant.secret,grant)};
   })});
   const channel=createPeerActionChannel({room:host.room,RpcRoom,subscribePeers:subscribeTrysteroPeerEvents,handlers:protocol.handlers,onLeave:((peer:string)=>{protocol.leave(peer);ingress.leave(peer);}) as any});this.protocol=protocol;this.ingress=ingress;this.channel=channel;
   }catch(error){await this.close();throw error;}
  }
- async enroll(profile:any,bound:any){
+ async enroll(profile:any,bound:any,noteTextConsent=false,presentationFolder?:string,favoritesFolder?:string,attachmentsFolder?:string):Promise<Record<string,unknown>>{
   await this.start(bound);const host=this.host,channel=this.channel,guard=this.guard;if(!host||!channel||!guard||!await guard())throw fail('action-peer-required');
-  if(profile.peer)return profile.peer;
+  if(presentationFolder!==undefined&&!safeCompanionPath(presentationFolder)||[favoritesFolder,attachmentsFolder].some(value=>value!==undefined&&(!presentationFolder||!safeCompanionPath(value))))throw fail('action-grant-invalid');
+  const supportsReadRoots=(cap:any)=>(favoritesFolder===undefined||cap.presentationFavorites===1)&&(attachmentsFolder===undefined||cap.presentationAttachments===1);
+  const requestedRoots={...(favoritesFolder?{favoritesFolder}:{}),...(attachmentsFolder?{attachmentsFolder}:{})};
+  const needsPresentation=()=>presentationFolder!==undefined&&(profile.peer?.presentation!==1||profile.peer.exchangeFolder!==presentationFolder||profile.peer.favoritesFolder!==favoritesFolder||profile.peer.attachmentsFolder!==attachmentsFolder);
+  if(profile.peer&&!needsPresentation()&&(!noteTextConsent||profile.peer.noteText===true))return profile.peer;
   const checked=await this.currentAccount(bound),account=checked.account;if(account!==profile.accountId)throw fail('action-binding-changed');
   const peers=host.knownAdvertisements.filter((item:any)=>token(item.peerId)).sort((a:any,b:any)=>a.peerId.localeCompare(b.peerId)).slice(0,8);
   let pending=profile.pendingPeer;
   for(const item of peers){const name=await this.persistentAccepted(host,item.peerId);if(!name||pending&&pending.receiverPeerName!==name)continue;
    let cap:any;try{cap=await channel.call(item.peerId,'action.pair',{step:'capabilities',account,workspace:bound.workspaceId},{timeoutMs:5000});}catch{continue;}
    if(cap?.account!==account||cap.workspace!==bound.workspaceId||!token(cap.receiverId)||!token(cap.ledgerEpoch))continue;
+   if(profile.peer&&needsPresentation()){
+    const previous=profile.peer;
+    if(cap.presentation!==1||!supportsReadRoots(cap)||cap.receiverId!==previous.receiverId||cap.ledgerEpoch!==previous.ledgerEpoch)continue;
+    const client=await openPeerActionClient({channel,peerId:item.peerId,sourcePeerId:host.serverPeerId,grant:previous,signal:undefined,timeoutMs:5000});
+    let reply:any;try{reply=await client.call('enable-presentation',{exchangeFolder:presentationFolder,...requestedRoots});}finally{client.close();}
+    if(reply?.presentation!==1||reply.exchangeFolder!==presentationFolder||reply.favoritesFolder!==favoritesFolder||reply.attachmentsFolder!==attachmentsFolder||await this.persistentAccepted(host,item.peerId)!==name||this.guard!==guard||!await guard())throw fail('action-grant-not-admitted');
+    profile.peer={...previous,presentation:1,exchangeFolder:presentationFolder};
+    for(const [key,value] of Object.entries({favoritesFolder,attachmentsFolder})){if(value!==undefined)profile.peer[key]=value;else delete profile.peer[key];}
+    this.save();
+    if(!noteTextConsent||profile.peer.noteText===true)return profile.peer;
+   }
+   if(profile.peer){
+    const previous=profile.peer;
+    if(cap.noteText!==true||cap.receiverId!==previous.receiverId||cap.ledgerEpoch!==previous.ledgerEpoch)continue;
+    const client=await openPeerActionClient({channel,peerId:item.peerId,sourcePeerId:host.serverPeerId,grant:previous,signal:undefined,timeoutMs:5000});
+    let reply:any;try{reply=await client.call('enable-note-text',{});}finally{client.close();}
+    if(reply?.noteText!==true||await this.persistentAccepted(host,item.peerId)!==name||
+     this.guard!==guard||!await guard())throw fail('action-grant-not-admitted');
+    const grant={...previous,noteText:true};
+    profile.peer=grant;this.save();return grant;
+   }
    if(pending&&(pending.grant.receiverId!==cap.receiverId||pending.grant.ledgerEpoch!==cap.ledgerEpoch))continue;
-   if(!pending){const grant:any={account,workspace:bound.workspaceId,sourceVaultId:this.state().vaultId,sourceDeviceId:bound.session.deviceId,receiverId:cap.receiverId,ledgerEpoch:cap.ledgerEpoch,grantId:crypto.randomUUID(),secret:randomSecret(),sourcePeerName:host.deviceInfo.name};if(cap.plannerNotes===true)grant.plannerNotes=true;grant.formatProof=await actionGrantFormatProof(grant.secret,this.format());if(this.guard!==guard||!await guard())throw fail('action-binding-changed');pending={receiverPeerName:name,grant};profile.pendingPeer=pending;this.save();}
+   if(!pending){const grant:any={account,workspace:bound.workspaceId,sourceVaultId:this.state().vaultId,sourceDeviceId:bound.session.deviceId,receiverId:cap.receiverId,ledgerEpoch:cap.ledgerEpoch,grantId:crypto.randomUUID(),secret:randomSecret(),sourcePeerName:host.deviceInfo.name};if(presentationFolder!==undefined&&cap.presentation===1){grant.presentation=1;grant.exchangeFolder=presentationFolder;if(favoritesFolder!==undefined&&cap.presentationFavorites===1)grant.favoritesFolder=favoritesFolder;if(attachmentsFolder!==undefined&&cap.presentationAttachments===1)grant.attachmentsFolder=attachmentsFolder;}if(cap.plannerNotes===true)grant.plannerNotes=true;if(cap.noteText===true)grant.noteText=true;grant.formatProof=await actionGrantFormatProof(grant.secret,this.format());if(this.guard!==guard||!await guard())throw fail('action-binding-changed');pending={receiverPeerName:name,grant};profile.pendingPeer=pending;this.save();}
    const grant=pending.grant,reply:any=await channel.call(item.peerId,'action.pair',{step:'enroll',account,workspace:bound.workspaceId,grant},{timeoutMs:5000});
    if(reply?.grantId!==grant.grantId||reply.proof!==await actionGrantProof(grant.secret,grant)||await this.persistentAccepted(host,item.peerId)!==name||this.guard!==guard||!await guard())throw fail('action-grant-not-admitted');
-   profile.peer=grant;delete profile.pendingPeer;this.save();return grant;
+   profile.peer=grant;delete profile.pendingPeer;this.save();if(needsPresentation()&&cap.presentation===1&&supportsReadRoots(cap))return this.enroll(profile,bound,noteTextConsent,presentationFolder,favoritesFolder,attachmentsFolder);return grant;
   }throw fail('action-peer-required');
  }
  async send(profile:any,action:any,store:any,key:string,admit:()=>Promise<void>){
