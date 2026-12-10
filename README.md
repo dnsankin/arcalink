@@ -12,6 +12,8 @@ ArcaLink Sync синхронизирует заметки Obsidian между у
 
 ### История версий
 
+**1.0.60** от 10.12.2026 — При автоматической синхронизации на мобильных устройствах изменения открытой Markdown-заметки до 256 КиБ могут уйти в облако раньше крупных вложений. Приоритет действует в личном хранилище без шифрования, если серверная версия есть в истории заметки. Мобильный клиент отправляет до четырёх записей в одном пакете.
+
 **1.0.59** от 10.12.2026 — В контекстном меню файла и редактора можно опубликовать заметку, обновить страницу по прежней ссылке или снять её с публикации после подтверждения. В настройках остались список страниц и копирование ссылок.
 
 **1.0.58** от 03.12.2026 (сборка для ручной установки) — Совместимый Компаньон получает заметки, задачи, файлы обмена и разрешённые вложения по Free/P2P без запуска Obsidian на телефоне. Для чтения нужен доступный получатель и разрешение в настройках Компаньона.
@@ -202,6 +204,8 @@ ArcaLink Sync synchronizes Obsidian notes between devices through the ArcaLink s
 The [Android companion](https://arcalink.ru/android) provides note and task-list widgets, quick entries, photos and voice. Mobile assistant settings can add its APK from any device to the shared exchange folder; devices syncing that folder receive the file. Android installation remains manual. In version 1.0.30, a compatible companion can transfer ordinary files itself after connection approval in both apps. The plugin continues to handle shared folders and collaborative notes; Free requires an available second device.
 
 ## Version history
+
+**1.0.60**, 2026-12-10 — Mobile live sync can send edits to the open Markdown note (up to 256 KiB) ahead of large attachments. Priority applies to unencrypted personal vaults when the server revision is in the note’s history. Mobile uploads now use batches of up to four records.
 
 **1.0.59**, 2026-12-10 — Use the file or editor context menu to publish a note, update its existing page at the same URL, or unpublish it after confirmation. Settings still lists public pages and lets you copy their links.
 
