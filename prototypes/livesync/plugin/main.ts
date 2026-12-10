@@ -1,3 +1,4 @@
+import {installRetention} from './storage-retention';
 import type {FilePath,FilePathWithPrefix} from '@vrtmrz/livesync-commonlib/compat/common/types';
 import {eventHub, EVENT_ON_UNRESOLVED_ERROR} from './common/events';
 import {LocalBackups} from './local-backups';
@@ -180,6 +181,7 @@ export default class ArcaLinkPilot extends LiveSync {
       await services.vault.scanVault(false,false,true);
       return true;
     },500);
+    installRetention(this,isFreeRelay);
     this.pilotStorageWarning=createStorageWarning({load:()=>this.loadPilotStorageStatus(),notify:(message:string)=>{new Notice(message,15000);}});
     services.appLifecycle.onLoaded.addHandler(async()=>{void this.pilotStorageWarning.tick();return true;},600);
     this.app.workspace.onLayoutReady(()=>{void this.pilotStorageWarning.tick();this.registerInterval(window.setInterval(()=>void this.pilotStorageWarning.tick(),5*60*1000));});
@@ -521,7 +523,7 @@ class PilotTab extends PluginSettingTab {
       const headers={Authorization:'Basic '+btoa(settings.couchDB_USER+':'+settings.couchDB_PASSWORD)};
       const outcomes=await Promise.allSettled([
         withConnectionTimeout(()=>requestPilot(requestUrl,{url:this.pilot.unifiedVault.base+'/account-status',headers,throw:false})),
-        withConnectionTimeout(()=>requestPilot(requestUrl,{url:this.pilot.unifiedVault.base+'/storage-status',headers,throw:false})),
+        withConnectionTimeout(()=>requestPilot(requestUrl,{url:this.pilot.unifiedVault.base+'/storage-status',headers:{...headers,'X-ArcaLink-Storage':'2'},throw:false})),
         withConnectionTimeout(()=>this.pilot.workspaces.api('list'))
       ]);
       if(!el.isConnected)return;
@@ -535,7 +537,17 @@ class PilotTab extends PluginSettingTab {
         subscription.setDesc('Тариф: '+localizeMessage(plans[user.plan]||user.plan||'не указан')+'. Статус: '+localizeMessage(states[user.billing_status]||'не определён')+'.');
       }else{const reason=me.status==='fulfilled'?responseError(me.value):connectionFailure(me.reason);account.setDesc('Не удалось проверить вход'+(authenticatedEmail?': '+authenticatedEmail:'')+'. '+reason);subscription.setDesc('Не удалось загрузить подписку. Повторите проверку позже.');}
       const space=outcomes[1];
-      if(space.status==='fulfilled'&&space.value.status===200&&responseData(space.value)){const {used_bytes:used,limit_bytes:limit}=responseData(space.value);if(Number.isFinite(used)&&used>=0&&limit===0){storage.setDesc('Free не хранит файлы на сервере. Облачная синхронизация отключена. Срок хранения прежней копии указан в настройках хранилища. Для облачной синхронизации продлите Begin или Pro.');meter.hidden=true;}else if(Number.isFinite(used)&&used>=0&&Number.isFinite(limit)&&limit>0){const size=(n:number)=>(n/1024/1024).toLocaleString(messageLanguage()==='ru'?'ru-RU':'en-US',{maximumFractionDigits:1})+' '+localizeMessage('МБ');storage.setDesc('Занято '+size(used)+' из '+size(limit)+'. Свободно '+size(Math.max(0,limit-used))+'.');meter.value=Math.min(100,used/limit*100);meter.hidden=false;meter.setAttribute('aria-valuetext',Math.round(used/limit*100)+'% занято');}else storage.setDesc('Сервер вернул некорректные данные о хранилище');}
+      if(space.status==='fulfilled'&&space.value.status===200&&responseData(space.value)){const {used_bytes:used,limit_bytes:limit}=responseData(space.value);if(Number.isFinite(used)&&used>=0&&limit===0){storage.setDesc('Free не хранит файлы на сервере. Облачная синхронизация отключена. Срок хранения прежней копии указан в настройках хранилища. Для облачной синхронизации продлите Begin или Pro.');meter.hidden=true;}else if(Number.isFinite(used)&&used>=0&&Number.isFinite(limit)&&limit>0){const size=(n:number)=>(n/1024/1024).toLocaleString(messageLanguage()==='ru'?'ru-RU':'en-US',{maximumFractionDigits:1})+' '+localizeMessage('МБ');
+        const parts=responseData(space.value).breakdown;
+        const summary='Занято '+size(used)+' из '+size(limit)+'. Свободно '+size(Math.max(0,limit-used))+'.';
+        if(parts && ['personal','shared','publications','uploads','retained'].every(k=>Number.isSafeInteger(parts[k])&&parts[k]>=0)){
+          const ru=messageLanguage()==='ru';
+          const labels=ru?['Личные файлы','Общие папки и заметки','Публикации','Загрузки и резервы']:['Personal files','Shared folders and notes','Publications','Uploads and reservations'];
+          const details=[parts.personal,parts.shared,parts.publications,parts.uploads].map((value,i)=>labels[i]+' '+size(value));
+          const history=ru?'Удалённые файлы вне квоты (30 дней)':'Deleted files outside quota (30 days)';
+          storage.setDesc([localizeMessage(summary),...details,history+' '+size(parts.retained)].join(' · '));
+        }else storage.setDesc(summary);
+        meter.value=Math.min(100,used/limit*100);meter.hidden=false;meter.setAttribute('aria-valuetext',Math.round(used/limit*100)+'% занято');}else storage.setDesc('Сервер вернул некорректные данные о хранилище');}
       else storage.setDesc('Не удалось загрузить данные о свободном месте.');
       }finally{
         updateSectionStates();accountBusy=false;retryAccount?.setDisabled(false);retryStorage?.setDisabled(false);
