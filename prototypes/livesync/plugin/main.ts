@@ -22,7 +22,7 @@ import {openObsidianSettings} from './common/obsidianSettings';
 import {VIEW_TYPE_LOG} from './modules/features/Log/LogPaneView';
 import { Modal, Notice, requestUrl, PluginSettingTab, Setting, Platform, setTooltip, setIcon } from 'obsidian';
 import {diagnosticMessage,parameterFailure} from './diagnostic.mjs';
-import {createSyncFeedback,syncLampState,syncUserMessages,createSyncActivityTracker} from './sync-feedback.mjs';
+import {createSyncFeedback,syncLampState,syncUserMessages,createSyncActivityTracker,createTransferEstimate,createTransferSample,createUploadDisplay,transferDisplay,syncFailureReason} from './sync-feedback.mjs';
 import {requestPilot,responseData,responseError,connectionFailure} from './pilot-http.mjs';
 import {Logger,LOG_LEVEL_INFO} from 'octagonal-wheels/common/logger';
 import { createRecoveryLoop,nativeConnectionReachable,desktopNetworkSignature,withConnectionTimeout } from './recovery.mjs';
@@ -37,7 +37,8 @@ import {pluginSyncSettings} from './plugin-sync.mjs';
 import {pluginEnvironment} from './environment.mjs';
 import {FolderPolicies} from './folder-policies';
 import {renderFolderExclusions} from './folder-exclusions';
-import {localizeMessage,messageLanguage,messageInEnglish,setMessageLanguageSource,observeLocalizedUI,setStartupNoticeGate} from './localized-obsidian';
+import {localizeMessage,localizeMessageForLanguage,messageLanguage,messageInEnglish,setMessageLanguageSource,observeLocalizedUI,setStartupNoticeGate} from './localized-obsidian';
+import {createNoticeFormatter} from './notice-message.mjs';
 import {createMobileSyncStatus} from './mobile-sync-status';
 import {mobileSyncState} from './mobile-sync-state.mjs';
 import {createStartupNoticeGate} from './startup-notices.mjs';
@@ -57,7 +58,7 @@ async function api(path:string, body?:any, token?:string) {
 
 export type { LiveSyncCore } from './upstream-main';
 export default class ArcaLinkPilot extends LiveSync {
-  syncDisplay={label:'',detail:''};
+  syncDisplay={kind:'idle',label:'',time:'',detail:''};
   localBackups=new LocalBackups(this);
   pilotRecovery: any;
   pilotStorageWarning: any;
@@ -155,6 +156,7 @@ export default class ArcaLinkPilot extends LiveSync {
     // Preparation succeeded. Clear only our previous diagnostic, never other
     // modules' unresolved errors, and hide its still-visible notification.
     services.replication.onBeforeReplicate.addHandler(async()=>{this.pilotSyncFeedback.clear();return true;},-10);
+    const uploads=createUploadDisplay();
     (services.vault as any).allowLargePersonalUpload=async(path:string,size:number)=>{
       const settings=services.setting.currentSettings();
       const endpoint=this.unifiedVault.base.replace(/\/api$/, '/couchdb');
@@ -163,7 +165,9 @@ export default class ArcaLinkPilot extends LiveSync {
       try{quota=await withConnectionTimeout(()=>this.loadPilotStorageStatus());}catch{/* Retry at the next file event or scan. */}
       const current=services.setting.currentSettings();
       if(current.couchDB_USER!==settings.couchDB_USER || current.couchDB_DBNAME!==settings.couchDB_DBNAME || current.couchDB_URI!==settings.couchDB_URI)return false;
-      const warning=personalUploadWarning(path,size,quota,settings.couchDB_USER+':'+settings.couchDB_DBNAME);
+      const key=settings.couchDB_USER+':'+settings.couchDB_DBNAME;
+      const warning=personalUploadWarning(path,size,quota,key);
+      uploads.record(key,path,size,warning);
       if(!warning)return true;
       this.pilotSyncFeedback.report(warning,true);
       return false;
@@ -203,20 +207,27 @@ export default class ArcaLinkPilot extends LiveSync {
     const lamp=this.addStatusBarItem();
     lamp.addClass('arcalink-sync-lamp');
     lamp.setText('●');
+    const caption=lamp.createSpan({cls:'arcalink-sync-caption'});
     lamp.setAttribute('role','button');
     lamp.tabIndex=0;
     const openPilotSettings=()=>openObsidianSettings(this.app,this.manifest.id);
     this.registerDomEvent(lamp,'click',openPilotSettings);
     this.registerDomEvent(lamp,'keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();openPilotSettings();}});
     const syncActivity=createSyncActivityTracker();
-    let lampBusy=false,lastMessage='',lastTooltip='';
-    const showStatus=(kind:string,label:string,lines:string[]=[])=>{
+    const estimate=createTransferEstimate();
+    const sampleTransfer=createTransferSample();
+    const formatReason=createNoticeFormatter(localizeMessageForLanguage);
+    let lampBusy=false,lastTooltip='';
+    const showStatus=(kind:string,{label='',path='',minutes=0,reason=''}={})=>{
+      const view=transferDisplay({kind,label,path,minutes,reason,translate:localizeMessage});
+      const tooltip=[view.label,view.time,view.detail].filter(Boolean).join('\n');
       lamp.dataset.state=kind;
-      const title=localizeMessage(label);
-      if(title!==lastTooltip){setTooltip(lamp,title,{placement:'top'});lastTooltip=title;}
-      this.syncDisplay={label:title,detail:lines.filter(Boolean).join('\n')};
+      const summary=minutes?view.time:kind==='idle'&&label?view.label:'';
+      if(caption.textContent!==summary)caption.setText(summary);
+      if(tooltip!==lastTooltip){setTooltip(lamp,tooltip,{placement:'top'});lastTooltip=tooltip;}
+      this.syncDisplay=view;
     };
-    showStatus('idle','Синхронизация запускается');
+    showStatus('active',{label:'Синхронизация запускается'});
     // Conflict lookup can read the active note's database. Progress still updates every second.
     let diagnosticRevision=0, displayedRevision=-1, diagnosticKey='', checkedAt=0;
     let diagnosticMessages:string[]=[];
@@ -235,8 +246,7 @@ export default class ArcaLinkPilot extends LiveSync {
             [this.folderPolicies.error+(reason?' ('+reason+')':'')]:[]};
           const view=mobileSyncState(snapshot);
           this.mobileSyncStatus?.update(snapshot);
-          const progress=maintenance?.done!=null?maintenance.done.toLocaleString():'';
-          showStatus(view.kind,view.label,[progress,...snapshot.errors.map(localizeMessage)]);
+          showStatus(view.kind,{reason:maintenanceFailed?localizeMessage(view.label):''});
           return;
         }
         const sharedErrors=this.shared2.errorMessages;
@@ -252,7 +262,8 @@ export default class ArcaLinkPilot extends LiveSync {
         const state=services.replicator.replicationStatics.value;
         const status=String(state.syncStatus||'');
         const sharedEntries=[...this.shared2.entries.values()];
-        const sharedProgress=sharedEntries.find(entry=>entry.state?.state==='syncing'&&entry.state.phase)?.state;
+        const sharedProgress=sharedEntries.find(entry=>entry.state?.state==='syncing'&&entry.state.path)?.state
+          ??sharedEntries.find(entry=>entry.state?.state==='syncing'&&entry.state.phase)?.state;
         const sharedBacklog=sharedEntries.reduce((sum,entry)=>{
           const queue=entry.controller.displayBacklog;
           return {outgoing:sum.outgoing+queue.outgoing,incoming:sum.incoming+queue.incoming};
@@ -260,38 +271,39 @@ export default class ArcaLinkPilot extends LiveSync {
         const sharedActive=!!sharedProgress||!!sharedBacklog.incoming||!!sharedBacklog.outgoing;
         const sharedBlocked=this.shared2.hasBlockingError;
         const sharedReady=!sharedBlocked&&sharedEntries.some(entry=>entry.controller.ready&&entry.state?.state!=='error');
-        const sharedStage=sharedProgress?({baseline:'Сверка исходных файлов',local:'Проверка локальных файлов',connection:'Подключение',exchange:'Загрузка в локальную базу',application:'Применение файлов',verification:'Проверка и догрузка изменений',remote:'Проверка серверных версий'} as Record<string,string>)[sharedProgress.phase]:'';
-        const sharedCount=sharedProgress?.total?' '+sharedProgress.done+' / '+sharedProgress.total:'';
-        const sharedDetail=sharedStage?localizeMessage(sharedStage)+sharedCount+(sharedProgress.path?'\n'+sharedProgress.path:''):'';
-        const sharedQueue=sharedEntries.length?[localizeMessage('Ожидают отправки: события')+': '+sharedBacklog.outgoing,
-          localizeMessage('Ожидают применения: записи базы')+': '+sharedBacklog.incoming].join(' · '):'';
-        const sharedMetrics=sharedEntries.filter(entry=>entry.metrics).map(entry=>{const m=entry.metrics;return [entry.mount,localizeMessage('Обработано тел ответов за сеанс: декодированные байты')+': '+m.bytes,localizeMessage('Средняя скорость обработки за сеанс: байт/с')+': '+(m.bytesPerSecond===null?localizeMessage('Ожидание'):Math.round(m.bytesPerSecond)),localizeMessage('Подтверждено применений файлов за сеанс')+': '+m.applied,localizeMessage('Последнее продвижение за сеанс')+': '+(m.lastProgress===null?localizeMessage('Ожидание'):new Date(m.lastProgress).toLocaleTimeString())].join(' · ');});
         const activity=syncActivity({sent:state.sent,arrived:state.arrived,counts:[services.replication.databaseQueueCount.value,services.replication.storageApplyingCount.value,services.replication.replicationResultCount.value,chunkFetchCounts.value.initial,this.folders.transferCount,this.shared2.activity]});
-        const editor=this.app.workspace.containerEl.querySelector('.livesync-status');
-        const log=editor?.querySelector('.livesync-status-logmessage')?.textContent?.trim();
-        if(log)lastMessage=log;
-        // Missing editor status is not evidence of a disconnected replicator.
-        const summary=editor?.querySelector('.livesync-status-statusline')?.textContent?.trim()||'';
         const offline=!navigator.onLine;
         const settings=services.setting.currentSettings();
+        const messages=syncUserMessages(errors,this.folders.syncFeedback.messages);
+        const reasonFor=(kind:string,warning='')=>{
+          if(offline)return localizeMessage('Нет интернета');
+          if(kind==='offline')return localizeMessage('Нет связи с сервером');
+          if(kind!=='error')return '';
+          const message=warning||(sharedBlocked?sharedErrors[0]:this.pilotSyncFeedback.messages[0])||messages[0];
+          return syncFailureReason(message,localizeMessage,(value:string)=>formatReason(value,messageLanguage()));
+        };
         if(isFreeRelay(settings)){
           const connected=this.arcalinkP2P?.transportLifecycle.isConnected,peers=this.arcalinkP2P?.peerDirectory.getPeers()||[];
-          const personal=localizeMessage(offline?'Free: нет интернета':!connected?'Free: нет подключения':!peers.length?'Free: ожидаем второе устройство':activity?'Синхронизация выполняется':'Free: второе устройство подключено; состояние передачи — в панели устройств');
           const kind=offline?'offline':sharedBlocked?'error':sharedActive?'active':sharedReady||connected&&peers.length?(activity?'active':'ready'):sharedErrors.length?'error':connected?'idle':'offline';
-          this.mobileSyncStatus?.update({kind,free:true,sharedActive,sharedReady,offline,configured:settings.isConfigured,connected:!!connected,peers:peers.length,paused:services.appLifecycle.isSuspended(),errors:syncUserMessages(errors,this.folders.syncFeedback.messages)});
-          const label=kind==='error'?'Ошибка синхронизации':kind==='active'?(sharedActive?'Обмен общей папки':'Синхронизация выполняется'):
-            kind==='ready'?'Синхронизация подключена':personal;
-          const personalDetail=sharedEntries.length?localizeMessage('Личное хранилище')+' · '+personal:localizeMessage(label)!==personal?personal:'';
-          showStatus(kind,label,[personalDetail,sharedDetail,sharedQueue,...sharedErrors.map(message=>localizeMessage(message)),...sharedMetrics]);
+          this.mobileSyncStatus?.update({kind,free:true,sharedActive,sharedReady,offline,configured:settings.isConfigured,connected:!!connected,peers:peers.length,paused:services.appLifecycle.isSuspended(),errors:messages});
+          showStatus(kind,{label:kind==='idle'?'Ожидаем второе устройство':'',reason:reasonFor(kind),path:sharedProgress?.path});
           return;
         }
         const paused=services.appLifecycle.isSuspended(),automaticOff=settings.isConfigured&&!settings.liveSync;
-        const kind=sharedBlocked?'error':syncLampState({errors,status,offline,paused,automaticOff,active:activity,sharedActive,sharedReady});
-        this.mobileSyncStatus?.update({kind,status,offline,configured:settings.isConfigured,ready:services.appLifecycle.isReady(),paused,automaticOff,sharedActive,sharedReady,sent:state.sent,arrived:state.arrived,errors:syncUserMessages(errors,this.folders.syncFeedback.messages)});
-        const label=kind==='idle'&&paused?'Синхронизация приостановлена':kind==='idle'&&automaticOff?'Автоматическая синхронизация выключена':{error:'Ошибка синхронизации',offline:offline?'Нет подключения к интернету':'Нет соединения для синхронизации',ready:'Синхронизация подключена',active:'Синхронизация выполняется',idle:'Синхронизация ожидает'}[kind];
-        showStatus(kind,label,[localizeMessage('Передано за сеанс: записи базы')+': ↑ '+state.sent+' ↓ '+state.arrived,
-          localizeMessage(summary),sharedDetail,sharedQueue,...sharedMetrics,...syncUserMessages([...errors,lastMessage].filter(Boolean),this.folders.syncFeedback.messages).map(localizeMessage)]);
-      } catch {this.mobileSyncStatus?.update({ready:false,configured:true});showStatus('idle','Синхронизация запускается');}
+        const keyCloud=settings.couchDB_USER+':'+settings.couchDB_DBNAME;
+        const preparing=settings.isConfigured&&!paused&&(!services.appLifecycle.isReady()&&!errors.length||
+          services.fileProcessing.totalQueued.value>0||services.fileProcessing.processing.value>0);
+        const {warnings,files}=uploads.current(keyCloud,(path:string)=>this.app.vault.getFileByPath(path)?.stat.size,preparing,status);
+        const kind=sharedBlocked?'error':syncLampState({errors,status,offline,paused,automaticOff,active:activity,sharedActive,sharedReady,skipped:warnings.length,preparing});
+        const exchanging=kind==='active'&&!paused&&!preparing&&status==='CONNECTED';
+        const db=exchanging?services.database.localDatabaseDirect?.localDatabase:null;
+        const sample=await sampleTransfer(keyCloud,exchanging?state:{},db);
+        const progress=estimate(keyCloud,exchanging?{...state,maxPushSeq:sample.end??state.maxPushSeq}:{});
+        const personalPath=sample.path||(!sample.pull&&files.length===1&&(preparing||exchanging)?files[0].path:'');
+        this.mobileSyncStatus?.update({kind,status,offline,configured:settings.isConfigured,ready:services.appLifecycle.isReady(),paused,automaticOff,sharedActive,sharedReady,sent:state.sent,arrived:state.arrived,errors:messages});
+        const label=kind==='idle'&&!paused&&automaticOff?'Автоматическая синхронизация выключена':'';
+        showStatus(kind,{label,reason:reasonFor(kind,warnings[0]),minutes:progress.minutes,path:personalPath||sharedProgress?.path});
+      } catch {this.mobileSyncStatus?.update({ready:false,configured:true});showStatus('error');}
       finally {lampBusy=false;}
     };
     this.app.workspace.onLayoutReady(()=>{void refreshLamp();this.registerInterval(window.setInterval(()=>void refreshLamp(),1000));});
@@ -402,13 +414,17 @@ class PilotTab extends PluginSettingTab {
     const brand=heading.nameEl.createEl('a',{cls:'arcalink-brand-link',href:BASE,attr:{target:'_blank',rel:'noopener noreferrer','aria-label':'ArcaLink — перейти на сайт'}});
     brand.createEl('img',{attr:{src:brandLogo,alt:'',width:'36',height:'36'}});
     brand.createSpan({text:'ArcaLink'});setTooltip(brand,'Открыть сайт ArcaLink',{placement:'top'});
-    const headerStatus=el.createDiv({cls:'arcalink-settings-sync-status'});
+    const headerStatus=el.createDiv({cls:'arcalink-settings-sync-status',attr:{role:'status','aria-atomic':'true','data-arcalink-user-content':''}});
     const statusLabel=headerStatus.createEl('strong');
+    const statusTime=headerStatus.createSpan({cls:'arcalink-settings-sync-time'});
     const statusDetail=headerStatus.createDiv({cls:'arcalink-settings-sync-detail'});
     const updateHeaderStatus=()=>{
-      const {label,detail}=this.pilot.syncDisplay;
+      const {kind,label,time,detail}=this.pilot.syncDisplay;
       const title=label||localizeMessage('Синхронизация запускается');
+      if(headerStatus.dataset.state!==kind)headerStatus.dataset.state=kind;
       if(statusLabel.textContent!==title)statusLabel.setText(title);
+      if(statusTime.textContent!==time)statusTime.setText(time);
+      statusTime.hidden=!time;
       if(statusDetail.textContent!==detail)statusDetail.setText(detail);
       statusDetail.hidden=!detail;
     };

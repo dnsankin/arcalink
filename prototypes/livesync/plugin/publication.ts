@@ -1,12 +1,17 @@
 import {hashPublicationStream} from './publication-stream-hash.mjs';
 import type {Menu} from 'obsidian';
 import {Component,MarkdownRenderer,Modal,Notice,Setting,TFile,getLinkpath,requestUrl} from 'obsidian';
-import {publicationHash,publicationEmbed,publicationTypes,replacePublicationLinks,MAX_PUBLICATION_BYTES,publicationAttribute} from './publication-model.mjs';
+import {publicationHash,publicationEmbed,publicationTypes,replacePublicationLinks,publicationAttribute} from './publication-model.mjs';
 import {bytesToBase64} from './folder-model.mjs';
 import {isFreeRelayConnection} from './free-relay-settings.mjs';
 import {responseError} from './pilot-http.mjs';
 const publicationMimeTypes:Readonly<Partial<Record<string,string>>>=publicationTypes;
 const BASE='https://arcalink.ru/sync/publish/api/';
+
+type PublicationAsset={
+ key:string;filename:string;size:number;source:string;localPath:string;mtime:number;
+ bytes?:Uint8Array;hash?:string;
+};
 
 export class NotePublications {
  private activeIds=new Set<string>();
@@ -145,10 +150,10 @@ export class NotePublications {
  async prepare(file:TFile,publication?:{workspace:string,source_key:string,old:any}){
   const app=this.app;
   const {workspace,source_key,old}=publication??await this.findPublication(file);
-  await this.api('limits',{});
+  const limits=await this.api('limits',{});
   const markdown=await app.vault.read(file),cache=app.metadataCache.getFileCache(file);
   if(!cache)throw Error('Дождитесь индексации заметки и повторите публикацию');
-  const assets:any[]=[],byPath=new Map<string,any>(),replacements:any[]=[],warnings:string[]=[];
+  const assets:PublicationAsset[]=[],byPath=new Map<string,PublicationAsset>(),replacements:any[]=[],warnings:string[]=[];
   for(const link of [...(cache.embeds||[]).map((v:any)=>({...v,embedded:true})),...(cache.links||[]).map((v:any)=>({...v,embedded:false}))]){
    const target=app.metadataCache.getFirstLinkpathDest(getLinkpath(link.link),file.path);
    if(!target||target.extension==='md'){
@@ -157,9 +162,13 @@ export class NotePublications {
    }
    let asset=byPath.get(target.path);
    if(!asset){
-    const proof=await hashPublicationStream(await this.assetStream(target.path));
-    const bytes=proof.size<=2*1024*1024?new Uint8Array(await app.vault.readBinary(target)):undefined;
-    asset={key:await publicationHash(new TextEncoder().encode(target.path)),hash:proof.sha256,filename:target.name,size:proof.size,source:await this.plugin.core.services.path.path2id(target.path),localPath:target.path,bytes};
+    const {size,mtime}=target.stat;
+    const bytes=size<=2*1024*1024?new Uint8Array(await app.vault.readBinary(target)):undefined;
+    asset={
+     key:await publicationHash(new TextEncoder().encode(target.path)),filename:target.name,size,
+     source:await this.plugin.core.services.path.path2id(target.path),localPath:target.path,mtime,
+     bytes,hash:bytes?await publicationHash(bytes):undefined
+    };
     assets.push(asset);byPath.set(target.path,asset);
    }
    replacements.push({start:link.position.start.offset,end:link.position.end.offset,original:link.original,html:publicationEmbed(asset,link.embedded,link.displayText||target.name)});
@@ -169,10 +178,10 @@ export class NotePublications {
    const rendered=document.createElement('div');
    await MarkdownRenderer.render(app,replacePublicationLinks(markdown,replacements),rendered,file.path,component);
    // The server sanitizes again; local resource URLs and arbitrary plugin HTML are never trusted.
-   const payload={source_key,workspace,title:old?.title||file.basename,html:rendered.innerHTML,assets:assets.map(({bytes,localPath,...a})=>a),indexed:!!old?.indexed,mode:this.plugin.core.services.setting.currentSettings().encrypt?'copy':old?.mode||'reference'};
+   const payload={source_key,workspace,title:old?.title||file.basename,html:rendered.innerHTML,indexed:!!old?.indexed,mode:this.plugin.core.services.setting.currentSettings().encrypt?'copy':old?.mode||'reference'};
    const withoutAttachments=document.createElement('div');
    await MarkdownRenderer.render(app,replacePublicationLinks(markdown,replacements.map(link=>({...link,html:''}))),withoutAttachments,file.path,component);
-   new PublicationModal(this,assets,payload,old,warnings,!!this.plugin.core.services.setting.currentSettings().encrypt,withoutAttachments.innerHTML).open();
+   new PublicationModal(this,assets,payload,old,warnings,!!this.plugin.core.services.setting.currentSettings().encrypt,withoutAttachments.innerHTML,limits.layout_preview===true).open();
   }finally{component.unload();}
  }
  render(el:HTMLElement){
@@ -205,6 +214,24 @@ export class NotePublications {
    c.setDisabled(true);try{await this.api('remove',{id:p.id});this.activeIds.delete(p.id);this.invalidateMenu();confirm.close();done?.();new Notice('Публикация удалена');}
    catch(e){c.setDisabled(false);new Notice((e as Error).message);}
   }));confirm.open();
+ }
+ checkAsset(asset:PublicationAsset){
+  const file=this.app.vault.getAbstractFileByPath(asset.localPath);
+  if(!(file instanceof TFile)||file.stat.size!==asset.size||file.stat.mtime!==asset.mtime||(asset.bytes&&asset.bytes.length!==asset.size))throw Error('Вложение изменилось. Откройте публикацию заново.');
+ }
+ async hashAsset(asset:PublicationAsset,current:()=>boolean){
+  this.checkAsset(asset);
+  if(asset.hash)return;
+  const adapter=this.app.vault.adapter,load=typeof window!=='undefined'&&(window as any).require;
+  // Desktop can stream straight from the vault. Mobile keeps the portable reader.
+  const native=typeof adapter.getFullPath==='function'&&typeof load==='function';
+  const hash=native?load('crypto').createHash('sha256'):null;
+  const stream=native?load('fs').createReadStream(adapter.getFullPath(asset.localPath),{highWaterMark:256*1024}):await this.assetStream(asset.localPath);
+  const proof=await hashPublicationStream(stream,hash,current);
+  if(!proof||!current())return;
+  this.checkAsset(asset);
+  if(proof.size!==asset.size)throw Error('Вложение изменилось. Откройте публикацию заново.');
+  asset.hash=proof.sha256;
  }
  async assetStream(path:string):Promise<ReadableStream<Uint8Array>>{
   const response=await fetch(this.app.vault.adapter.getResourcePath(path),{cache:'no-store'});
@@ -248,18 +275,20 @@ class PublicationModal extends Modal {
  private previewVersion=0;
  private publishAttachments=true;
  private publicationPayload(){
-  return this.publishAttachments?{...this.payload}:{...this.payload,assets:[],html:this.withoutAttachments};
+  if(!this.publishAttachments)return {...this.payload,assets:[],html:this.withoutAttachments};
+  const assets=this.assets.map(({key,hash,filename,size,source})=>({key,hash,filename,size,source}));
+  return {...this.payload,assets};
  }
 
- constructor(private owner:NotePublications,private assets:any[],private payload:any,private old:any,private warnings:string[],private encrypted:boolean,private withoutAttachments:string){super(owner.app);}
+ constructor(private owner:NotePublications,private assets:PublicationAsset[],private payload:any,private old:any,private warnings:string[],private encrypted:boolean,private withoutAttachments:string,private layoutPreview:boolean){super(owner.app);}
  override onOpen(){
   this.titleEl.setText(this.old?'Обновить публичную заметку':'Опубликовать заметку');
   this.contentEl.createEl('p',{text:'Содержимое и перечисленные вложения будут доступны всем, у кого есть ссылка. Обновление — только вручную. Для видео нужен поддерживаемый браузером кодек.'});
-  new Setting(this.contentEl).setName('Заголовок страницы').addText(t=>t.setValue(this.payload.title).onChange(v=>{this.payload.title=v;this.previewVersion++;publish.setDisabled(true);}));
-  new Setting(this.contentEl).setName('Публиковать вложения').addToggle(t=>t.setValue(this.publishAttachments).onChange(value=>{this.publishAttachments=value;this.previewVersion++;frame.removeAttribute('srcdoc');publish.setDisabled(true);}));
+  new Setting(this.contentEl).setName('Заголовок страницы').addText(t=>t.setValue(this.payload.title).onChange(v=>{this.payload.title=v;invalidate();}));
+  new Setting(this.contentEl).setName('Публиковать вложения').addToggle(t=>t.setValue(this.publishAttachments).onChange(value=>{this.publishAttachments=value;invalidate();}));
   const info=this.contentEl.createEl('p');
   const explain=()=>info.setText(this.payload.mode==='reference'?'Без отдельной копии. Изменение, удаление исходника или окончание хранения облачной копии сделает вложение недоступным до обновления публикации.':'Отдельный публичный оригинал. Одинаковые файлы в ваших публикациях хранятся один раз. Снятие публикации не удаляет исходники.');
-  new Setting(this.contentEl).setName('Хранение вложений').setDesc(this.encrypted?'Зашифрованное хранилище: нужна отдельная открытая копия.':'Выберите зависимость от исходного хранилища.').addDropdown(d=>{if(!this.encrypted)d.addOption('reference','Использовать исходные вложения');d.addOption('copy','Создать независимую копию').setValue(this.payload.mode).onChange(v=>{this.payload.mode=v;explain();this.previewVersion++;frame.removeAttribute('srcdoc');publish.setDisabled(true);});});explain();
+  new Setting(this.contentEl).setName('Хранение вложений').setDesc(this.encrypted?'Зашифрованное хранилище: нужна отдельная открытая копия.':'Выберите зависимость от исходного хранилища.').addDropdown(d=>{if(!this.encrypted)d.addOption('reference','Использовать исходные вложения');d.addOption('copy','Создать независимую копию').setValue(this.payload.mode).onChange(v=>{this.payload.mode=v;explain();invalidate();});});explain();
   new Setting(this.contentEl).setName('Разрешить индексацию поисковиками').setDesc('Отключение индексации не ограничивает доступ по ссылке.').addToggle(t=>t.setValue(this.payload.indexed).onChange(v=>{this.payload.indexed=v;}));
   this.contentEl.createEl('h3',{text:'Публикуемые вложения'});
   const ul=this.contentEl.createEl('ul');for(const a of this.assets)ul.createEl('li',{text:a.filename+' · '+(a.size/1024/1024).toFixed(2)+' МиБ'});
@@ -268,27 +297,85 @@ class PublicationModal extends Modal {
   if(this.warnings.length)this.contentEl.createEl('p',{text:'Не включены в публикацию: '+this.warnings.join(', ')});
   this.contentEl.createEl('p',{text:'Ссылки на другие заметки не публикуют эти заметки. Внешние iframe и произвольный HTML отключены.'});
   const frame=this.contentEl.createEl('iframe',{cls:'arcalink-publication-preview',attr:{sandbox:'',title:'Предпросмотр публичной заметки'}});
-  let publish:any;const controls=new Setting(this.contentEl);
-  controls.addButton(b=>b.setButtonText('Предпросмотр').onClick(async()=>{b.setDisabled(true);publish.setDisabled(true);const version=++this.previewVersion;try{
-   const result=await this.owner.api('preview',this.publicationPayload());
-   if(version!==this.previewVersion)return;
+  let preview:any,publish:any,saving=false;
+  const controls=new Setting(this.contentEl);
+  const resetPreview=()=>preview.setButtonText('Предпросмотр').setDisabled(false);
+  const invalidate=()=>{
+   this.previewVersion++;
+   frame.removeAttribute('srcdoc');
+   publish.setDisabled(true);
+   if(!saving)resetPreview();
+  };
+  const showPreview=(result:any)=>{
    let html=result.html;
-   for(const a of this.assets){if(!a.bytes){html=html.split('/p/'+result.id+'/assets/'+a.key).join('');continue;}const url='data:'+(publicationMimeTypes[a.filename.split('.').pop().toLowerCase()]||'application/octet-stream')+';base64,'+bytesToBase64(a.bytes);html=html.split('/p/'+result.id+'/assets/'+a.key).join(url);}
+   if(this.publishAttachments)for(const a of this.assets){
+    const path='/p/'+result.id+'/assets/'+a.key;
+    const extension=(a.filename.split('.').pop()||'').toLowerCase();
+    const mime=publicationMimeTypes[extension]||'application/octet-stream';
+    const url=a.bytes?'data:'+mime+';base64,'+bytesToBase64(a.bytes):'';
+    html=html.split(path).join(url);
+   }
    frame.srcdoc='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; media-src data:; style-src \'unsafe-inline\'"><style>body{font:16px system-ui;line-height:1.65;padding:20px;color:#eee;background:#202027}img,video{max-width:100%}pre{white-space:pre-wrap}</style><h1>'+publicationAttribute(this.payload.title)+'</h1>'+html;
-   publish.setDisabled(false);
-  }catch(e){new Notice((e as Error).message);}finally{b.setDisabled(false);}}));
-  controls.addButton(b=>{publish=b;b.setButtonText(this.old?'Обновить публикацию':'Опубликовать').setCta().setDisabled(true).onClick(async()=>{b.setDisabled(true).setButtonText('Публикуется…');const version=this.previewVersion;try{
-   const snapshot=this.publicationPayload();let assets=snapshot.assets;
-   if(snapshot.mode==='copy'){const {missing}=await this.owner.api('check',{hashes:assets.map((a:any)=>a.hash)});for(const a of this.assets)if(missing.includes(a.hash))await this.owner.upload(a,snapshot.workspace);}
-   const result=await this.owner.api('save',{...snapshot,assets});this.old=result;
-   this.owner.published(result.id);
-   this.titleEl.setText('Страница опубликована');this.contentEl.empty();this.contentEl.scrollTop=0;
-   this.contentEl.createEl('p',{text:'Публичная страница сохранена. Откройте её по ссылке:'});
-   this.contentEl.createEl('a',{text:result.url,href:result.url,attr:{target:'_blank',rel:'noopener noreferrer'}});
-   const done=new Setting(this.contentEl);done.addButton(c=>c.setButtonText('Скопировать ссылку').onClick(()=>void navigator.clipboard.writeText(result.url).catch(()=>new Notice(result.url))));
-   done.addButton(c=>c.setButtonText('Закрыть').setCta().onClick(()=>this.close()));
-   new Notice('Публичная страница сохранена');
-  }catch(e){b.setButtonText(this.old?'Обновить публикацию':'Опубликовать').setDisabled(version!==this.previewVersion);new Notice((e as Error).message);}});});
+  };
+  controls.addButton(b=>{preview=b;b.setButtonText('Предпросмотр').onClick(async()=>{
+   b.setDisabled(true).setButtonText('Готовим предпросмотр…');publish.setDisabled(true);
+   const version=++this.previewVersion,current=()=>version===this.previewVersion;
+   try{
+    const selected=this.publishAttachments?this.assets:[];
+    const large=selected.some(a=>!a.bytes);
+    const early=large&&this.layoutPreview;
+    if(early){
+     const layout=await this.owner.api('preview',{...this.publicationPayload(),layout_only:true});
+     if(!current())return;
+     showPreview(layout);
+    }
+    if(large)b.setButtonText('Проверяем файлы на устройстве…');
+    for(const a of selected){
+     await this.owner.hashAsset(a,current);
+     if(!current())return;
+    }
+    if(large&&this.payload.mode==='reference')b.setButtonText('Проверяем файлы на сервере…');
+    const result=await this.owner.api('preview',this.publicationPayload());
+    if(!current())return;
+    for(const a of selected)this.owner.checkAsset(a);
+    if(!early)showPreview(result);
+    publish.setDisabled(false);
+   }catch(e){if(current())new Notice((e as Error).message);}
+   finally{if(current())resetPreview();}
+  });});
+  controls.addButton(b=>{publish=b;b.setButtonText(this.old?'Обновить публикацию':'Опубликовать').setCta().setDisabled(true).onClick(async()=>{
+   saving=true;preview.setDisabled(true);b.setDisabled(true).setButtonText('Публикуется…');
+   const version=this.previewVersion;
+   try{
+    const snapshot=this.publicationPayload(),selected=this.publishAttachments?this.assets:[];
+    const checkFiles=()=>{
+     try{for(const a of selected)this.owner.checkAsset(a);}
+     catch(e){invalidate();throw e;}
+    };
+    checkFiles();
+    if(snapshot.mode==='copy'&&selected.length){
+     const {missing}=await this.owner.api('check',{hashes:selected.map(a=>a.hash)});
+     for(const a of selected){
+      if(version!==this.previewVersion)break;
+      if(missing.includes(a.hash))await this.owner.upload(a,snapshot.workspace);
+     }
+     if(version!==this.previewVersion)throw Error('Повторите предпросмотр.');
+     checkFiles();
+    }
+    const result=await this.owner.api('save',snapshot);this.old=result;
+    this.owner.published(result.id);
+    this.titleEl.setText('Страница опубликована');this.contentEl.empty();this.contentEl.scrollTop=0;
+    this.contentEl.createEl('p',{text:'Публичная страница сохранена. Откройте её по ссылке:'});
+    this.contentEl.createEl('a',{text:result.url,href:result.url,attr:{target:'_blank',rel:'noopener noreferrer'}});
+    const done=new Setting(this.contentEl);done.addButton(c=>c.setButtonText('Скопировать ссылку').onClick(()=>void navigator.clipboard.writeText(result.url).catch(()=>new Notice(result.url))));
+    done.addButton(c=>c.setButtonText('Закрыть').setCta().onClick(()=>this.close()));
+    new Notice('Публичная страница сохранена');
+   }catch(e){
+    saving=false;resetPreview();
+    b.setButtonText(this.old?'Обновить публикацию':'Опубликовать').setDisabled(version!==this.previewVersion);
+    new Notice((e as Error).message);
+   }
+  });});
  }
  override onClose(){this.previewVersion++;this.contentEl.empty();}
 }

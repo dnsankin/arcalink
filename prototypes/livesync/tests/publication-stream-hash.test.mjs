@@ -27,3 +27,9 @@ test('publication attachment length crossing 2^32 bits agrees with standard SHA-
   const proof = await hashPublicationStream(chunks());
   assert.deepEqual(proof, {size: 512 * block.length + 1, sha256: reference.digest('hex')});
 });
+
+test('native desktop hash agrees with portable SHA-256 across arbitrary chunks', async () => {
+  const parts=[new Uint8Array(17).fill(8),new Uint8Array(100000).fill(123)];
+  const proof=await hashPublicationStream(parts,createHash('sha256'));
+  assert.deepEqual(proof,await hashPublicationStream(parts));
+});

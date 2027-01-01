@@ -24,7 +24,7 @@ export function mobileSyncState(input={}) {
  if(input.offline)return result('offline','Нет интернета','Проверьте подключение смартфона к интернету.');
  if(input.sharedActive)return result('active','Идёт синхронизация','Выполняется обмен изменениями.');
  if(input.sharedReady&&input.kind==='ready')return result('ready','Подключено','Общая папка подключена.');
- if(input.paused)return result('idle','Приостановлено','Синхронизация приостановлена. Проверьте её настройки.');
+ if(input.paused)return result('idle','Синхронизация в ожидании','Синхронизация ожидает следующего обмена.');
  if(input.free){
   if(!input.connected)return result('offline','Нет связи','Нет подключения для обмена между устройствами. Проверьте интернет и настройки ArcaLink.');
   if(!input.peers)return result('idle','Ожидаем второе устройство','Откройте Obsidian с этим хранилищем на другом устройстве. Для Free оба устройства должны быть онлайн.');
@@ -35,5 +35,5 @@ export function mobileSyncState(input={}) {
  if(input.automaticOff)return result('idle','Автообмен выключен','Автоматическая синхронизация выключена в настройках.');
  if(input.kind==='ready')return result('ready','Подключено','Есть подключение для синхронизации. Это не подтверждение передачи всех файлов.');
  if(['NOT_CONNECTED','CLOSED'].includes(input.status))return result('offline','Нет связи','Соединение для синхронизации сейчас не установлено. Проверьте интернет и настройки ArcaLink.');
- return result('idle','Ожидание синхронизации','Синхронизация ожидает следующего обмена.');
+ return result('idle','Синхронизация в ожидании','Синхронизация ожидает следующего обмена.');
 }

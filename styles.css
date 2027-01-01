@@ -884,13 +884,12 @@ body.is-mobile .livesync-compatibility-review-notice {
 
 /* Pilot status is represented by a tooltip lamp in the bottom status bar. */
 .livesync-status, .syncstatusbar { display: none !important; }
- .arcalink-sync-lamp { color: #808080; font-size: 16px; }
-.arcalink-sync-lamp[data-state="ready"] { color: #238636; }
-.arcalink-sync-lamp[data-state="active"] { color: #38bdf8; text-shadow: 0 0 6px #38bdf866; }
-.arcalink-sync-lamp[data-state="offline"] { color: #cf222e; }
-.arcalink-sync-lamp[data-state="error"] { color: #cf222e; }
-
-.arcalink-sync-lamp { cursor: pointer; }
+.arcalink-sync-lamp, .arcalink-settings-sync-status { --arcalink-status-color: #238636; }
+.arcalink-sync-lamp[data-state="active"], .arcalink-settings-sync-status[data-state="active"] { --arcalink-status-color: #38bdf8; }
+.arcalink-sync-lamp:is([data-state="offline"], [data-state="error"]),
+.arcalink-settings-sync-status:is([data-state="offline"], [data-state="error"]) { --arcalink-status-color: var(--color-red, #cf222e); }
+.arcalink-sync-lamp { color: var(--arcalink-status-color); cursor: pointer; font-size: 16px; }
+.arcalink-sync-caption:not(:empty) { margin-inline-start: 5px; font-size: var(--font-ui-smaller); font-variant-numeric: tabular-nums; color: var(--text-normal); white-space: nowrap; }
 
 /* Product section navigation: named tabs, wrapping on narrow settings panels. */
 .sls-setting-menu { flex-wrap: wrap; }
@@ -936,12 +935,37 @@ body.is-mobile .livesync-compatibility-review-notice {
 .arcalink-workspace-dialog [hidden] { display: none !important; }
 
 .arcalink-settings-heading { margin-top: 0; }
-.arcalink-settings-sync-status { margin-block: 0 1em; overflow-wrap: anywhere; }
-.arcalink-settings-sync-detail {
-    margin-top: 0.3em;
-    color: var(--text-muted);
+.arcalink-settings-sync-status {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25em 0.8em;
+    padding-inline-start: 1.15em;
+    margin-block: 0 1em;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+.arcalink-settings-sync-status::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 0;
+    top: 0.4em;
+    width: 0.6em;
+    height: 0.6em;
+    border-radius: 50%;
+    background: var(--arcalink-status-color);
+}
+.arcalink-settings-sync-time {
     font-size: var(--font-ui-small);
-    white-space: pre-line;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+}
+.arcalink-settings-sync-detail {
+    flex-basis: 100%;
+    min-width: 0;
+    font-size: var(--font-ui-small);
+    color: var(--text-muted);
 }
 .arcalink-brand-link { display: inline-flex; align-items: center; gap: 10px; color: var(--text-normal); text-decoration: none; }
 .arcalink-brand-link:hover { text-decoration: underline; }
