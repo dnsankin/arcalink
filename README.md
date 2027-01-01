@@ -12,6 +12,10 @@ ArcaLink Sync синхронизирует заметки Obsidian между у
 
 ### История версий
 
+**1.0.63** от 01.01.2027 — Окно публикации открывается без чтения крупных вложений целиком. Предпросмотр можно смотреть, пока ArcaLink проверяет файлы. Сохранение доступно после проверки. Индикатор показывает статус, при передаче — имя файла и примерное оставшееся время, когда они известны, при сбое — причину.
+
+**1.0.62** от 31.12.2026 — На компьютере индикатор остаётся голубым во время подготовки и передачи больших файлов, даже когда счётчики временно не меняются. Рядом с ним видны этап работы и, когда данных достаточно, примерное время до конца обмена. Если для файла не хватает места, подсказка показывает его имя и причину остановки.
+
 **1.0.61** от 10.12.2026 — В настройках появился подробный расчёт занятого места. Удалённые файлы исключаются из квоты, когда клиент владельца подтвердит, какие фрагменты больше не нужны. Сервер хранит их не менее 30 дней с момента подтверждения. Перед отправкой файла клиент проверяет доступность фрагментов в облаке и повторно загружает недостающие из локальной базы.
 
 **1.0.60** от 10.12.2026 — При автоматической синхронизации на мобильных устройствах изменения открытой Markdown-заметки до 256 КиБ могут уйти в облако раньше крупных вложений. Приоритет действует в личном хранилище без шифрования, если серверная версия есть в истории заметки. Мобильный клиент отправляет до четырёх записей в одном пакете.
@@ -206,6 +210,10 @@ ArcaLink Sync synchronizes Obsidian notes between devices through the ArcaLink s
 The [Android companion](https://arcalink.ru/android) provides note and task-list widgets, quick entries, photos and voice. Mobile assistant settings can add its APK from any device to the shared exchange folder; devices syncing that folder receive the file. Android installation remains manual. In version 1.0.30, a compatible companion can transfer ordinary files itself after connection approval in both apps. The plugin continues to handle shared folders and collaborative notes; Free requires an available second device.
 
 ## Version history
+
+**1.0.63**, 2027-01-01 — The publishing dialog opens without reading large attachments in full. You can review the page while ArcaLink checks the files. Saving becomes available once the checks pass. The sync indicator shows the current status, the file name and estimated time remaining when available, and the reason for a failure.
+
+**1.0.62**, 2026-12-31 — On desktop, the indicator stays blue while preparing and transferring large files, even when the counters pause. The status bar shows the current stage and estimates the time remaining when enough progress data is available. If a file exceeds the available cloud space, the tooltip identifies the file and explains why it was skipped.
 
 **1.0.61**, 2026-12-10 — Settings now show a storage breakdown. Deleted files stop counting against the quota when the owner’s client confirms which chunks are no longer needed. The server keeps those chunks for at least 30 days after confirmation. Before uploading file metadata, the client checks that the chunks are available in the cloud and uploads missing ones from the local database.
 

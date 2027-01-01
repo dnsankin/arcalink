@@ -26,7 +26,7 @@ test('local database verification shows its own stage and count while the engine
 test('offline, closed transport, pause and manual sync while auto-sync is off are distinct',()=>{
  assert.equal(mobileSyncState({...cloud,offline:true}).kind,'offline');
  for(const status of ['NOT_CONNECTED','CLOSED'])assert.equal(mobileSyncState({...cloud,kind:'idle',status}).label,'Нет связи');
- assert.equal(mobileSyncState({...cloud,paused:true}).label,'Приостановлено');
+ assert.equal(mobileSyncState({...cloud,paused:true}).label,'Синхронизация в ожидании');
  assert.equal(mobileSyncState({...cloud,automaticOff:true}).label,'Автообмен выключен');
  assert.equal(mobileSyncState({...cloud,automaticOff:true,kind:'active'}).label,'Идёт синхронизация');
 });

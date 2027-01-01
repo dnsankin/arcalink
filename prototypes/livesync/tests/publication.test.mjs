@@ -53,14 +53,14 @@ async function componentFixture({encrypted=false}={}){
  class TFile {constructor(path){this.path=path;this.name=path.split('/').pop();this.extension=path.split('.').pop();this.basename=this.name.slice(0,-this.extension.length-1);this.stat={size:3};}}
  const note=new TFile('note.md'),photo=new TFile('photo.png');
  const markdown='![[photo.png]] ![[secret.md]]',events={},commands=[];
- const app={vault:{on:(event,fn)=>{events[event]=fn;},getAbstractFileByPath:path=>path===note.path?note:null,read:async()=>markdown,readBinary:async()=>new Uint8Array([1,2,3]).buffer,adapter:{exists:async path=>writes.has(path),read:async path=>{if(!writes.has(path))throw Error();return writes.get(path);},write:async(path,value)=>writes.set(path,value)}},workspace:{onLayoutReady:fn=>{events.ready=fn;},on:(event,fn)=>{events[event]=fn;},getActiveFile:()=>note},metadataCache:{getFirstLinkpathDest:path=>path==='photo.png'?photo:new TFile('secret.md'),getFileCache:()=>({embeds:[{link:'photo.png',original:'![[photo.png]]',position:{start:{offset:0},end:{offset:14}}},{link:'secret.md',original:'![[secret.md]]',position:{start:{offset:15},end:{offset:29}}}]})}};
+ const app={vault:{on:(event,fn)=>{events[event]=fn;},getAbstractFileByPath:path=>path===note.path?note:path===photo.path?photo:null,read:async()=>markdown,readBinary:async()=>new Uint8Array([1,2,3]).buffer,adapter:{exists:async path=>writes.has(path),read:async path=>{if(!writes.has(path))throw Error();return writes.get(path);},write:async(path,value)=>writes.set(path,value)}},workspace:{onLayoutReady:fn=>{events.ready=fn;},on:(event,fn)=>{events[event]=fn;},getActiveFile:()=>note},metadataCache:{getFirstLinkpathDest:path=>path==='photo.png'?photo:new TFile('secret.md'),getFileCache:()=>({embeds:[{link:'photo.png',original:'![[photo.png]]',position:{start:{offset:0},end:{offset:14}}},{link:'secret.md',original:'![[secret.md]]',position:{start:{offset:15},end:{offset:29}}}]})}};
  const plugin={app,pilotDirectory:'config/plugin',addCommand:c=>commands.push(c),registerEvent:()=>{},workspaces:{auth:()=> 'Basic fake',session:async()=>({workspaceId:'1'.repeat(32)})},unifiedVault:{saved:async()=>({workspaceId:'1'.repeat(32)})},freeRelay:{session:async()=>null},core:{services:{setting:{currentSettings:()=>({encrypt:encrypted})},path:{path2id:async path=>path}}}};
  const module={exports:{}};
  vm.runInNewContext(compiled,{module,exports:module.exports,require:()=>({Modal,Setting,TFile,getLinkpath:s=>s.split('#')[0],Notice:class{},Component:class{load(){}unload(){}},MarkdownRenderer:{render:async(app,md,el)=>{rendered.push(md);el.innerHTML=md;}},requestUrl:()=>{throw Error('Real transport forbidden');}}),crypto:webcrypto,TextEncoder,Uint8Array,document:{createElement:()=>new Element()},URL:{createObjectURL:()=> 'blob:fake',revokeObjectURL:()=>{}},Blob:class{},navigator:{clipboard:{writeText:async()=>{}}},btoa:s=>Buffer.from(s,'binary').toString('base64')});
  const publications=new module.exports.NotePublications(plugin);
  publications.assetStream=async()=>new ReadableStream({start(controller){controller.enqueue(new Uint8Array([1,2,3]));controller.close();}});
  publications.api=async(action,body)=>{calls.push({action,body});if(action==='limits')return {limit_bytes:1024*1024*1024};if(action==='list')return {publications:[]};if(action==='preview')return {id:'2'.repeat(32),html:body.html};if(action==='check')return {missing:[]};if(action==='save')return {id:'2'.repeat(32),url:'https://arcalink.ru/p/example'};return {};};
- return {publications,settings,modals,calls,writes,rendered,note,events,commands,app,TFile,plugin};
+ return {publications,settings,modals,calls,writes,rendered,note,photo,events,commands,app,TFile,plugin};
 }
 
 test('publication UI requires preview, excludes embedded notes, and offers storage choice',async()=>{
@@ -162,7 +162,7 @@ test('publication preparation and save accept 150 attachments',async()=>{
  for(let i=0;i<150;i++){const original='![[photo'+i+'.png]]',start=markdown.length;markdown+=original+'\n';links.push({link:'photo'+i+'.png',original,position:{start:{offset:start},end:{offset:start+original.length}}});}
  f.app.vault.read=async()=>markdown;
  f.app.metadataCache.getFileCache=()=>({embeds:links});
- f.app.metadataCache.getFirstLinkpathDest=path=>new f.TFile(path);
+ f.app.vault.getAbstractFileByPath=f.app.metadataCache.getFirstLinkpathDest=path=>new f.TFile(path);
  await f.publications.prepare(f.note);
  const buttons=f.settings.flatMap(s=>s.buttons);
  await buttons.find(b=>b.text==='Предпросмотр').click();
@@ -247,4 +247,110 @@ test('attachment checkbox removes attachment content and assets from preview and
  const save=f.calls.find(c=>c.action==='save').body;
  assert.equal(save.assets.length,0);
  assert.ok(!save.html.includes('pending-publication-assets'));
+});
+
+async function largeAttachmentFixture(layout=true){
+ const f=await componentFixture(),data=new Uint8Array(2*1024*1024+1).fill(61);
+ f.photo.stat={size:data.length,mtime:10};
+ f.app.vault.readBinary=async()=>assert.fail('Must never load a large file into a single buffer');
+ const original=f.publications.api;
+ f.publications.api=(action,body)=>action==='limits'?{layout_preview:layout}:original(action,body);
+ let reads=0;
+ f.publications.assetStream=async()=>{reads++;return (async function*(){yield data;})();};
+ await f.publications.prepare(f.note);
+ const buttons=f.settings.flatMap(s=>s.buttons);
+ return {...f,data,reads:()=>reads,preview:buttons.find(b=>b.text==='Предпросмотр'),publish:buttons.find(b=>b.text==='Опубликовать'),frame:f.modals[0].contentEl.children.find(c=>c.tag==='iframe')};
+}
+
+test('large attachment layout is visible before a single streamed check, save waits and sends only the verified metadata',async()=>{
+ const f=await largeAttachmentFixture();
+ assert.equal(f.reads(),0);
+ const stream=f.publications.assetStream;
+ f.publications.assetStream=async()=>{
+  assert.match(f.frame.srcdoc,/Content-Security-Policy/);
+  assert.equal(f.publish.disabled,true);
+  return stream();
+ };
+ await f.preview.click();
+ assert.equal(f.publish.disabled,false);
+ const previews=f.calls.filter(c=>c.action==='preview').map(c=>c.body);
+ assert.equal(previews.length,2);
+ assert.equal(previews[0].layout_only,true);
+ assert.equal(previews[0].assets[0].hash,undefined);
+ assert.equal(previews[1].layout_only,undefined);
+ assert.equal(previews[1].assets[0].hash,await publicationHash(f.data));
+ await f.preview.click();await f.publish.click();
+ assert.equal(f.reads(),1);
+ const saved=f.calls.find(c=>c.action==='save').body;
+ assert.deepEqual(saved.assets,previews[1].assets);
+ assert.deepEqual(Object.keys(saved.assets[0]).sort(),['filename','hash','key','size','source']);
+ assert.equal(saved.layout_only,undefined);
+});
+
+test('older servers receive only complete previews and changed files cannot be saved',async()=>{
+ const f=await largeAttachmentFixture(false);
+ await f.preview.click();
+ assert.equal(f.publish.disabled,false);
+ assert.equal(f.calls.filter(c=>c.action==='preview').length,1);
+ assert.equal(f.calls.find(c=>c.action==='preview').body.assets[0].hash,await publicationHash(f.data));
+ f.photo.stat.mtime++;
+ await f.publish.click();
+ assert.equal(f.publish.disabled,true);
+ assert.equal(f.calls.some(c=>c.action==='save'),false);
+});
+
+test('an unchecked large file is never read, stale stream completion never enables publishing',async()=>{
+ const f=await largeAttachmentFixture(),toggle=f.settings.find(s=>s.name==='Публиковать вложения').toggle;
+ toggle.change(false);await f.preview.click();
+ assert.equal(f.reads(),0);
+ toggle.change(true);
+ let closed=false;
+ f.publications.assetStream=async()=> (async function*(){
+  try{yield f.data.subarray(0,1);toggle.change(false);yield f.data.subarray(1);}
+  finally{closed=true;}
+ })();
+ await f.preview.click();
+ assert.ok(closed);
+ assert.equal(f.publish.disabled,true);
+ assert.equal(f.calls.filter(c=>c.action==='preview'&&!c.body.layout_only&&c.body.assets.length).length,0);
+});
+
+test('early layout does not authorize publication on failed server verification or truncated local input',async()=>{
+ const f=await largeAttachmentFixture(),api=f.publications.api;
+ f.publications.api=async(action,body)=>{
+  if(action==='preview'&&!body.layout_only)throw Error('Missing on server');
+  return api(action,body);
+ };
+ await f.preview.click();
+ assert.equal(f.publish.disabled,true);
+ assert.equal(f.reads(),1);
+ const other=await largeAttachmentFixture();
+ other.publications.assetStream=async()=> (async function*(){yield other.data.subarray(1);})();
+ await other.preview.click();
+ assert.equal(other.publish.disabled,true);
+ assert.equal(other.calls.filter(c=>c.action==='preview').length,1);
+});
+
+test('changing attachment selection while the server checks a layout allows a new preview and ignores late replies',async()=>{
+ const f=await largeAttachmentFixture(),original=f.publications.api;
+ let complete,checking;
+ const started=new Promise(resolve=>{checking=resolve;});
+ f.publications.api=(action,body)=>{
+  if(action==='preview'&&!body.layout_only&&body.assets.length){
+   checking();
+   return new Promise(resolve=>{complete=resolve;});
+  }
+  return original(action,body);
+ };
+ const pending=f.preview.click();await started;
+ assert.equal(f.preview.disabled,true);
+ f.settings.find(s=>s.name==='Публиковать вложения').toggle.change(false);
+ assert.equal(f.preview.disabled,false);
+ await f.preview.click();
+ assert.equal(f.publish.disabled,false);
+ const approved=f.frame.srcdoc;
+ complete({html:'stale',id:'stale'});await pending;
+ assert.equal(f.frame.srcdoc,approved);
+ await f.publish.click();
+ assert.equal(f.calls.find(c=>c.action==='save').body.assets.length,0);
 });
